@@ -34,8 +34,8 @@ netCDF4==1.7.2
 numpy==1.26.4
 packaging>=25.0
 pandas==2.2.2
-petsc4py==3.24.5
-petsc==3.24.5
+#petsc4py==3.24.5
+#petsc==3.24.5
 pillow>=11.3.0
 platformdirs>=4.4.0
 pooch==1.8.2
@@ -50,7 +50,7 @@ python-dotenv==1.0.1
 pytz==2024.1
 pyvista==0.44.1
 pyvistaqt==0.11.1
-py_api_wbgeo>=0.8.3
+#py_api_wbgeo>=0.8.3
 requests>=2.32.3
 resqpy~=5.1.13
 ruamel.yaml.clib==0.2.8
@@ -58,7 +58,7 @@ ruamel.yaml==0.18.6
 scikit-image==0.24.0
 scikit-learn~=1.5.2
 scipy==1.13.0
-sfepy==2025.4
+#sfepy==2025.4
 semver==3.0.2
 setuptools==75.5.0
 six>=1.16.0
