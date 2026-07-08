@@ -4,9 +4,9 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-from ground_truth import flat_layer
+from thesis_AHS.ground_truth.ground_truth import flat_layer
 from sampling import sample_uniform_grid, sample_random
-from interpolation_rbf import rbf_interpolate
+from thesis_AHS.ground_truth.interpolation_rbf import rbf_interpolate
 from metrics import rmse, mae
 
 

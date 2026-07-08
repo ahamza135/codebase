@@ -1,7 +1,6 @@
-import numpy as np
-from thesis_AHS.ground_truth import geological_fold
+from thesis_AHS.ground_truth.ground_truth import geological_fold
 from thesis_AHS.sampling import sample_random, sample_uniform_grid
-from thesis_AHS.interpolation_rbf import rbf_interpolate
+from thesis_AHS.ground_truth.interpolation_rbf import rbf_interpolate
 from thesis_AHS.metrics import rmse, mae
 from thesis_AHS.plotting import plot_surface, plot_error_map, plot_surface_3d
 
