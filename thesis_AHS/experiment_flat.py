@@ -1,9 +1,9 @@
 import numpy as np
-from ground_truth import flat_layer
-from sampling import sample_random, sample_uniform_grid
-from interpolation_rbf import rbf_interpolate
-from metrics import rmse, mae
-from plotting import plot_surface, plot_error_map, plot_surface_3d
+from thesis_AHS.ground_truth import flat_layer
+from thesis_AHS.sampling import sample_random, sample_uniform_grid
+from thesis_AHS.interpolation_rbf import rbf_interpolate
+from thesis_AHS.metrics import rmse, mae
+from thesis_AHS.plotting import plot_surface, plot_error_map, plot_surface_3d
 
 def run_flat_experiment():
 
