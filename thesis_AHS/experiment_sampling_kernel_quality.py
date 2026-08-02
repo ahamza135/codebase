@@ -1,0 +1,465 @@
+import os
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
+from core.object_components import InputData_StructuralElements
+from core.structural_modeling_components import general
+
+from thesis_AHS.ground_truth.ground_truth import sinfold_two_layer_interfaces
+from thesis_AHS.sampling import (
+    sample_two_layer_surface_points_by_method,
+    create_simple_orientations_df,
+)
+from thesis_AHS.metrics import rmse, mae, quality_match_percent
+
+
+# ------------------------------------------------------------
+# Helpers
+# ------------------------------------------------------------
+
+def apply_rbf_kernel(group, kernel_name):
+    """
+    Apply RBF kernel settings.
+
+    kernel_name:
+        default -> keep WBGeo default parameters
+        linear  -> use linear RBF kernel
+        cubic   -> use cubic RBF kernel
+    """
+    if kernel_name == "default":
+        print("Using WBGeo default RBF parameters.")
+        return
+
+    group.configure_interpolation_params(
+        kernel=kernel_name,
+        smoothing=0.05,
+        epsilon=None,
+        neighbors=None,
+    )
+
+    print(f"Applied RBF kernel: {kernel_name}")
+    print(group.get_interpolation_params())
+
+
+def get_group_by_name(frame, group_name):
+    for group in frame.structural_groups:
+        if group.name == group_name:
+            return group
+    raise ValueError(f"Group not found: {group_name}")
+
+
+def extract_interface_z_from_scalar_field(scalar_field, target_scalar_value, grid):
+    """
+    Extract predicted interface Z by finding, for each X-Y column,
+    the Z level where the scalar field is closest to the target scalar value.
+    """
+    z_axis = np.asarray(grid.gridz)
+    nx, ny, nz = scalar_field.shape
+
+    predicted_z = np.zeros((nx, ny), dtype=float)
+
+    for ix in range(nx):
+        for iy in range(ny):
+            profile = scalar_field[ix, iy, :]
+            iz = np.argmin(np.abs(profile - target_scalar_value))
+            predicted_z[ix, iy] = z_axis[iz]
+
+    return predicted_z
+
+
+def evaluate_result_against_ground_truth(result, grid, interface_func, tolerance):
+    """
+    Compare reconstructed rock1/rock2 interfaces with analytical ground truth.
+    """
+    frame = result.structural_frame
+    group = get_group_by_name(frame, "Strat_Series1")
+
+    scalar_field = group.get_scalar_field()
+
+    scalar_values = {
+        elem.name: elem.get_scalar_value()
+        for elem in group.structural_elements
+    }
+
+    x_axis = np.asarray(grid.gridx)
+    y_axis = np.asarray(grid.gridy)
+    X, Y = np.meshgrid(x_axis, y_axis, indexing="ij")
+
+    true_lower, true_upper = interface_func(X, Y)
+
+    pred_lower = extract_interface_z_from_scalar_field(
+        scalar_field,
+        scalar_values["rock1"],
+        grid,
+    )
+
+    pred_upper = extract_interface_z_from_scalar_field(
+        scalar_field,
+        scalar_values["rock2"],
+        grid,
+    )
+
+    metrics = {
+        "rmse_lower": rmse(true_lower, pred_lower),
+        "mae_lower": mae(true_lower, pred_lower),
+        "quality_lower_percent": quality_match_percent(true_lower, pred_lower, tolerance),
+
+        "rmse_upper": rmse(true_upper, pred_upper),
+        "mae_upper": mae(true_upper, pred_upper),
+        "quality_upper_percent": quality_match_percent(true_upper, pred_upper, tolerance),
+    }
+
+    metrics["quality_mean_percent"] = (
+        metrics["quality_lower_percent"] + metrics["quality_upper_percent"]
+    ) / 2.0
+
+    surfaces = {
+        "X": X,
+        "Y": Y,
+        "true_lower": true_lower,
+        "true_upper": true_upper,
+        "pred_lower": pred_lower,
+        "pred_upper": pred_upper,
+    }
+
+    return metrics, surfaces
+
+
+def run_single_case(
+    sampling_method,
+    kernel_name,
+    seed=42,
+    verbose=False,
+):
+    """
+    Run one WBGeo interpolation case:
+    one sampling method + one RBF kernel.
+    """
+    print("\n" + "=" * 80)
+    print(f"Sampling method: {sampling_method}")
+    print(f"Kernel: {kernel_name}")
+    print("=" * 80)
+
+    x_min, x_max = 0, 1000
+    y_min, y_max = 0, 1000
+    z_min, z_max = 0, 1000
+
+    grid = RegularGrid(
+        extent=(x_min, x_max, y_min, y_max, z_min, z_max),
+        resolution=(50, 50, 50),
+    )
+
+    interface_func = lambda x, y: sinfold_two_layer_interfaces(
+        x,
+        y,
+        z0=400.0,
+        thickness=200.0,
+        amplitude=140.0,
+        wavelength=600.0,
+    )
+
+    surface_points_df = sample_two_layer_surface_points_by_method(
+        sampling_method=sampling_method,
+        x_min=x_min,
+        x_max=x_max,
+        y_min=y_min,
+        y_max=y_max,
+        interface_func=interface_func,
+        seed=seed,
+        lower_name="rock1",
+        upper_name="rock2",
+    )
+
+    orientations_df = create_simple_orientations_df(
+        lower_z=400.0,
+        upper_z=600.0,
+        lower_name="rock1",
+        upper_name="rock2",
+    )
+
+    data_elements = InputData_StructuralElements(
+        name=f"sinfold_{sampling_method}_{kernel_name}",
+        mapping_object={"Strat_Series1": ("rock2", "rock1")},
+        surface_points=surface_points_df,
+        orientations=orientations_df,
+    )
+
+    frame = general.build_structural_frame(
+        input_data_elements=data_elements,
+        grid=grid,
+    )
+
+    group = get_group_by_name(frame, "Strat_Series1")
+    group.set_interpolation_method("Radial Basis Function")
+
+    apply_rbf_kernel(group, kernel_name)
+
+    result = general.compute_structural_model(
+        frame,
+        extract_meshes=False,
+        verbose=verbose,
+    )
+
+    tolerance = 10.0
+
+    metrics, surfaces = evaluate_result_against_ground_truth(
+        result=result,
+        grid=grid,
+        interface_func=interface_func,
+        tolerance=tolerance,
+    )
+
+    return {
+        "sampling_method": sampling_method,
+        "kernel": kernel_name,
+        "tolerance": tolerance,
+        **metrics,
+    }, surfaces, surface_points_df
+
+
+def plot_comparison(all_surfaces, all_surface_points, results_df, output_path):
+    """
+    Plot 4 sampling methods x 3 kernels as clean X-Z cross-sections.
+
+    Rows = sampling methods
+    Columns = RBF kernels
+    """
+    sampling_methods = [
+        "regular_dense",
+        "irregular_dense",
+        "irregular_sparse",
+        "one_side_sparse",
+    ]
+
+    sampling_labels = {
+        "regular_dense": "Regular dense",
+        "irregular_dense": "Irregular dense",
+        "irregular_sparse": "Irregular sparse",
+        "one_side_sparse": "One-side sparse",
+    }
+
+    kernels = [
+        "default",
+        "linear",
+        "cubic",
+    ]
+
+    kernel_labels = {
+        "default": "Default kernel",
+        "linear": "Linear kernel",
+        "cubic": "Cubic kernel",
+    }
+
+    fig, axes = plt.subplots(
+        nrows=len(sampling_methods),
+        ncols=len(kernels),
+        figsize=(14, 11),
+        sharex=True,
+        sharey=True,
+    )
+
+    for row, sampling_method in enumerate(sampling_methods):
+        for col, kernel in enumerate(kernels):
+            ax = axes[row, col]
+
+            key = (sampling_method, kernel)
+            surfaces = all_surfaces[key]
+            points = all_surface_points[key]
+
+            X = surfaces["X"]
+            true_lower = surfaces["true_lower"]
+            true_upper = surfaces["true_upper"]
+            pred_lower = surfaces["pred_lower"]
+            pred_upper = surfaces["pred_upper"]
+
+            # Middle Y cross-section
+            mid_y = X.shape[1] // 2
+            x_line = X[:, mid_y]
+
+            # Ground truth interfaces
+            ax.plot(
+                x_line,
+                true_lower[:, mid_y],
+                color="black",
+                linewidth=2.2,
+                label="Ground truth lower",
+            )
+            ax.plot(
+                x_line,
+                true_upper[:, mid_y],
+                color="dimgray",
+                linewidth=2.2,
+                label="Ground truth upper",
+            )
+
+            # Predicted interfaces
+            ax.plot(
+                x_line,
+                pred_lower[:, mid_y],
+                color="#1f77b4",
+                linestyle="--",
+                linewidth=1.8,
+                label="Predicted lower",
+            )
+            ax.plot(
+                x_line,
+                pred_upper[:, mid_y],
+                color="#ff7f0e",
+                linestyle="--",
+                linewidth=1.8,
+                label="Predicted upper",
+            )
+
+            # Sample points projected into X-Z view
+            ax.scatter(
+                points["X"],
+                points["Z"],
+                s=9,
+                color="tab:green",
+                alpha=0.25,
+                edgecolors="none",
+                label="Input samples",
+            )
+
+            # Quality match value
+            row_match = results_df[
+                (results_df["sampling_method"] == sampling_method)
+                & (results_df["kernel"] == kernel)
+            ].iloc[0]
+
+            match_value = row_match["quality_mean_percent"]
+
+            ax.text(
+                0.03,
+                0.95,
+                f"Match: {match_value:.1f}%",
+                transform=ax.transAxes,
+                ha="left",
+                va="top",
+                fontsize=9,
+                bbox=dict(
+                    boxstyle="round,pad=0.3",
+                    facecolor="white",
+                    edgecolor="lightgray",
+                    alpha=0.9,
+                ),
+            )
+
+            # Column titles only on top row
+            if row == 0:
+                ax.set_title(
+                    kernel_labels[kernel],
+                    fontsize=12,
+                    fontweight="bold",
+                    pad=12,
+                )
+
+            # Row labels only on left column
+            if col == 0:
+                ax.set_ylabel(
+                    f"{sampling_labels[sampling_method]}\nZ",
+                    fontsize=11,
+                    fontweight="bold",
+                )
+            else:
+                ax.set_ylabel("")
+
+            # X label only bottom row
+            if row == len(sampling_methods) - 1:
+                ax.set_xlabel("X", fontsize=11)
+
+            ax.grid(True, alpha=0.25, linewidth=0.6)
+            ax.tick_params(axis="both", labelsize=9)
+
+    # One shared legend
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(
+        handles,
+        labels,
+        loc="lower center",
+        ncol=5,
+        frameon=False,
+        fontsize=10,
+    )
+
+    fig.suptitle(
+        "Sampling and Kernel Effects on Sinusoidal Fold Reconstruction",
+        fontsize=16,
+        fontweight="bold",
+        y=0.985,
+    )
+
+    fig.text(
+        0.5,
+        0.945,
+        "X-Z cross-section comparison of analytical ground truth and WBGeo RBF reconstruction",
+        ha="center",
+        fontsize=11,
+    )
+
+    plt.tight_layout(rect=[0.04, 0.08, 1.0, 0.93])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.show()
+
+
+def run_sampling_kernel_experiment():
+    os.makedirs("results", exist_ok=True)
+
+    sampling_methods = [
+        "regular_dense",
+        "irregular_dense",
+        "irregular_sparse",
+        "one_side_sparse",
+    ]
+
+    kernels = [
+        "default",
+        "linear",
+        "cubic",
+    ]
+
+    rows = []
+    all_surfaces = {}
+    all_surface_points = {}
+
+    for sampling_method in sampling_methods:
+        for kernel in kernels:
+            metrics_row, surfaces, surface_points_df = run_single_case(
+                sampling_method=sampling_method,
+                kernel_name=kernel,
+                seed=42,
+                verbose=False,
+            )
+
+            rows.append(metrics_row)
+            all_surfaces[(sampling_method, kernel)] = surfaces
+            all_surface_points[(sampling_method, kernel)] = surface_points_df
+
+    results_df = pd.DataFrame(rows)
+
+    csv_path = "results/sampling_kernel_quality_results.csv"
+    plot_path = "results/sampling_kernel_quality_plot.png"
+
+    results_df.to_csv(csv_path, index=False)
+
+    print("\nResults saved to:")
+    print(csv_path)
+
+    print("\nSummary:")
+    print(results_df)
+
+    plot_comparison(
+        all_surfaces=all_surfaces,
+        all_surface_points=all_surface_points,
+        results_df=results_df,
+        output_path=plot_path,
+    )
+
+    print("\nPlot saved to:")
+    print(plot_path)
+
+
+if __name__ == "__main__":
+    run_sampling_kernel_experiment()
