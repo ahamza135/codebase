@@ -7,12 +7,20 @@ from core.structural_modeling_components.structural_objects.grids.grid_classes i
 from core.object_components import InputData_StructuralElements
 from core.structural_modeling_components import general
 
-from thesis_AHS.ground_truth.ground_truth import sinfold_two_layer_interfaces
+from thesis_AHS.ground_truth.ground_truth import (
+    sinfold_two_layer_interfaces,
+    two_layer_lithology_block,
+)
 from thesis_AHS.sampling import (
     sample_two_layer_surface_points_by_method,
     create_simple_orientations_df,
 )
-from thesis_AHS.metrics import rmse, mae, quality_match_percent
+from thesis_AHS.metrics import (
+    rmse,
+    mae,
+    quality_match_percent,
+    lithology_match_percent,
+)
 
 
 # ------------------------------------------------------------
@@ -114,6 +122,37 @@ def evaluate_result_against_ground_truth(result, grid, interface_func, tolerance
     metrics["quality_mean_percent"] = (
         metrics["quality_lower_percent"] + metrics["quality_upper_percent"]
     ) / 2.0
+
+    # Analytical 3D lithology ground truth.
+    # The IDs are taken from the WBGeo structural elements so the comparison
+    # uses the same lithology labels as the predicted lithology block.
+    element_ids = {
+        elem.name: elem.id
+        for elem in group.structural_elements
+    }
+
+    true_lithology = two_layer_lithology_block(
+        x_axis=np.asarray(grid.gridx),
+        y_axis=np.asarray(grid.gridy),
+        z_axis=np.asarray(grid.gridz),
+        interface_func=interface_func,
+        below_value=0,
+        middle_value=element_ids["rock1"],
+        above_value=element_ids["rock2"],
+    )
+
+    if hasattr(frame, "get_LithBlock"):
+        predicted_lithology = frame.get_LithBlock()
+    else:
+        predicted_lithology = getattr(frame, "lith_block", None)
+
+    if predicted_lithology is None:
+        raise ValueError("WBGeo did not return a lithology block.")
+
+    metrics["lithology_match_percent"] = lithology_match_percent(
+        true_lithology,
+        predicted_lithology,
+    )
 
     surfaces = {
         "X": X,
@@ -329,12 +368,13 @@ def plot_comparison(all_surfaces, all_surface_points, results_df, output_path):
                 & (results_df["kernel"] == kernel)
             ].iloc[0]
 
-            match_value = row_match["quality_mean_percent"]
+            interface_match = row_match["quality_mean_percent"]
+            lithology_match = row_match["lithology_match_percent"]
 
             ax.text(
                 0.03,
                 0.95,
-                f"Match: {match_value:.1f}%",
+                f"Interface: {interface_match:.1f}%\nLithology: {lithology_match:.1f}%",
                 transform=ax.transAxes,
                 ha="left",
                 va="top",
@@ -439,8 +479,8 @@ def run_sampling_kernel_experiment():
 
     results_df = pd.DataFrame(rows)
 
-    csv_path = "results/sampling_kernel_quality_results.csv"
-    plot_path = "results/sampling_kernel_quality_plot.png"
+    csv_path = "results/sampling_kernel_quality_results_lithology.csv"
+    plot_path = "results/sampling_kernel_quality_plot_lithology.png"
 
     results_df.to_csv(csv_path, index=False)
 
