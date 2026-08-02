@@ -24,7 +24,39 @@ from thesis_AHS.metrics import (
 
 
 # ------------------------------------------------------------
-# Helpers
+# Scenario definitions
+# ------------------------------------------------------------
+
+SCENARIOS = {
+    "flat": {
+        "label": "Flat layercake",
+        "z0": 400.0,
+        "thickness": 200.0,
+        "amplitude": 0.0,
+        "wavelength": 1000.0,
+        "complexity": "flat",
+    },
+    "gentle_fold": {
+        "label": "Gentle fold",
+        "z0": 400.0,
+        "thickness": 200.0,
+        "amplitude": 80.0,
+        "wavelength": 1000.0,
+        "complexity": "gentle folding",
+    },
+    "tight_fold": {
+        "label": "Tight fold",
+        "z0": 400.0,
+        "thickness": 200.0,
+        "amplitude": 140.0,
+        "wavelength": 600.0,
+        "complexity": "tight folding",
+    },
+}
+
+
+# ------------------------------------------------------------
+# Helper functions
 # ------------------------------------------------------------
 
 def apply_rbf_kernel(group, kernel_name):
@@ -79,7 +111,8 @@ def extract_interface_z_from_scalar_field(scalar_field, target_scalar_value, gri
 
 def evaluate_result_against_ground_truth(result, grid, interface_func, tolerance):
     """
-    Compare reconstructed rock1/rock2 interfaces with analytical ground truth.
+    Compare reconstructed rock1/rock2 interfaces and lithology volume
+    with the analytical ground truth.
     """
     frame = result.structural_frame
     group = get_group_by_name(frame, "Strat_Series1")
@@ -113,7 +146,6 @@ def evaluate_result_against_ground_truth(result, grid, interface_func, tolerance
         "rmse_lower": rmse(true_lower, pred_lower),
         "mae_lower": mae(true_lower, pred_lower),
         "quality_lower_percent": quality_match_percent(true_lower, pred_lower, tolerance),
-
         "rmse_upper": rmse(true_upper, pred_upper),
         "mae_upper": mae(true_upper, pred_upper),
         "quality_upper_percent": quality_match_percent(true_upper, pred_upper, tolerance),
@@ -167,6 +199,7 @@ def evaluate_result_against_ground_truth(result, grid, interface_func, tolerance
 
 
 def run_single_case(
+    scenario_name,
     sampling_method,
     kernel_name,
     seed=42,
@@ -174,9 +207,12 @@ def run_single_case(
 ):
     """
     Run one WBGeo interpolation case:
-    one sampling method + one RBF kernel.
+    one scenario + one sampling method + one RBF kernel.
     """
+    scenario = SCENARIOS[scenario_name]
+
     print("\n" + "=" * 80)
+    print(f"Scenario: {scenario_name}")
     print(f"Sampling method: {sampling_method}")
     print(f"Kernel: {kernel_name}")
     print("=" * 80)
@@ -193,10 +229,10 @@ def run_single_case(
     interface_func = lambda x, y: sinfold_two_layer_interfaces(
         x,
         y,
-        z0=400.0,
-        thickness=200.0,
-        amplitude=140.0,
-        wavelength=600.0,
+        z0=scenario["z0"],
+        thickness=scenario["thickness"],
+        amplitude=scenario["amplitude"],
+        wavelength=scenario["wavelength"],
     )
 
     surface_points_df = sample_two_layer_surface_points_by_method(
@@ -212,14 +248,14 @@ def run_single_case(
     )
 
     orientations_df = create_simple_orientations_df(
-        lower_z=400.0,
-        upper_z=600.0,
+        lower_z=scenario["z0"],
+        upper_z=scenario["z0"] + scenario["thickness"],
         lower_name="rock1",
         upper_name="rock2",
     )
 
     data_elements = InputData_StructuralElements(
-        name=f"sinfold_{sampling_method}_{kernel_name}",
+        name=f"{scenario_name}_{sampling_method}_{kernel_name}",
         mapping_object={"Strat_Series1": ("rock2", "rock1")},
         surface_points=surface_points_df,
         orientations=orientations_df,
@@ -251,14 +287,24 @@ def run_single_case(
     )
 
     return {
+        "scenario": scenario_name,
+        "scenario_label": scenario["label"],
+        "complexity": scenario["complexity"],
         "sampling_method": sampling_method,
         "kernel": kernel_name,
+        "seed": seed,
         "tolerance": tolerance,
         **metrics,
     }, surfaces, surface_points_df
 
 
-def plot_comparison(all_surfaces, all_surface_points, results_df, output_path):
+def plot_comparison(
+    all_surfaces,
+    all_surface_points,
+    results_df,
+    scenario_label,
+    output_path,
+):
     """
     Plot 4 sampling methods x 3 kernels as clean X-Z cross-sections.
 
@@ -362,7 +408,7 @@ def plot_comparison(all_surfaces, all_surface_points, results_df, output_path):
                 label="Input samples",
             )
 
-            # Quality match value
+            # Quality match values
             row_match = results_df[
                 (results_df["sampling_method"] == sampling_method)
                 & (results_df["kernel"] == kernel)
@@ -425,7 +471,7 @@ def plot_comparison(all_surfaces, all_surface_points, results_df, output_path):
     )
 
     fig.suptitle(
-        "Sampling and Kernel Effects on Sinusoidal Fold Reconstruction",
+        f"{scenario_label}: Sampling and Kernel Effects on RBF Reconstruction",
         fontsize=16,
         fontweight="bold",
         y=0.985,
@@ -441,7 +487,7 @@ def plot_comparison(all_surfaces, all_surface_points, results_df, output_path):
 
     plt.tight_layout(rect=[0.04, 0.08, 1.0, 0.93])
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
-    plt.show()
+    plt.close(fig)
 
 
 def run_sampling_kernel_experiment():
@@ -460,45 +506,58 @@ def run_sampling_kernel_experiment():
         "cubic",
     ]
 
-    rows = []
-    all_surfaces = {}
-    all_surface_points = {}
+    all_rows = []
 
-    for sampling_method in sampling_methods:
-        for kernel in kernels:
-            metrics_row, surfaces, surface_points_df = run_single_case(
-                sampling_method=sampling_method,
-                kernel_name=kernel,
-                seed=42,
-                verbose=False,
-            )
+    for scenario_name, scenario in SCENARIOS.items():
+        print("\n" + "#" * 90)
+        print(f"Running scenario: {scenario_name} ({scenario['label']})")
+        print("#" * 90)
 
-            rows.append(metrics_row)
-            all_surfaces[(sampling_method, kernel)] = surfaces
-            all_surface_points[(sampling_method, kernel)] = surface_points_df
+        scenario_rows = []
+        all_surfaces = {}
+        all_surface_points = {}
 
-    results_df = pd.DataFrame(rows)
+        for sampling_method in sampling_methods:
+            for kernel in kernels:
+                metrics_row, surfaces, surface_points_df = run_single_case(
+                    scenario_name=scenario_name,
+                    sampling_method=sampling_method,
+                    kernel_name=kernel,
+                    seed=42,
+                    verbose=False,
+                )
 
-    csv_path = "results/sampling_kernel_quality_results_lithology.csv"
-    plot_path = "results/sampling_kernel_quality_plot_lithology.png"
+                scenario_rows.append(metrics_row)
+                all_rows.append(metrics_row)
 
+                all_surfaces[(sampling_method, kernel)] = surfaces
+                all_surface_points[(sampling_method, kernel)] = surface_points_df
+
+        scenario_results_df = pd.DataFrame(scenario_rows)
+
+        plot_path = f"results/phase1_{scenario_name}_sampling_kernel_lithology.png"
+
+        plot_comparison(
+            all_surfaces=all_surfaces,
+            all_surface_points=all_surface_points,
+            results_df=scenario_results_df,
+            scenario_label=scenario["label"],
+            output_path=plot_path,
+        )
+
+        print("\nScenario plot saved to:")
+        print(plot_path)
+
+    results_df = pd.DataFrame(all_rows)
+
+    csv_path = "results/phase1_benchmark_suite_results.csv"
     results_df.to_csv(csv_path, index=False)
 
-    print("\nResults saved to:")
+    print("\nCombined Phase 1 benchmark results saved to:")
     print(csv_path)
 
     print("\nSummary:")
     print(results_df)
-
-    plot_comparison(
-        all_surfaces=all_surfaces,
-        all_surface_points=all_surface_points,
-        results_df=results_df,
-        output_path=plot_path,
-    )
-
-    print("\nPlot saved to:")
-    print(plot_path)
 
 
 if __name__ == "__main__":
