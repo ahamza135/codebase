@@ -1,3 +1,6 @@
+# %%
+# Imports
+
 import os
 import numpy as np
 import pandas as pd
@@ -23,9 +26,15 @@ from thesis_AHS.metrics import (
 )
 
 
-# ------------------------------------------------------------
-# Scenario definitions
-# ------------------------------------------------------------
+# %%
+# Experiment settings
+
+RESULTS_DIR = "results"
+
+GRID_EXTENT = (0, 1000, 0, 1000, 0, 1000)
+GRID_RESOLUTION = (50, 50, 50)
+
+TOLERANCE = 10.0
 
 SCENARIOS = {
     "flat": {
@@ -54,10 +63,39 @@ SCENARIOS = {
     },
 }
 
+SAMPLING_METHODS = [
+    "regular_dense",
+    "irregular_dense",
+    "irregular_sparse",
+    "one_side_sparse",
+]
 
-# ------------------------------------------------------------
-# Helper functions
-# ------------------------------------------------------------
+SAMPLING_LABELS = {
+    "regular_dense": "Regular dense",
+    "irregular_dense": "Irregular dense",
+    "irregular_sparse": "Irregular sparse",
+    "one_side_sparse": "One-side sparse",
+}
+
+KERNELS = [
+    "default",
+    "linear",
+    "cubic",
+]
+
+KERNEL_LABELS = {
+    "default": "Default kernel",
+    "linear": "Linear kernel",
+    "cubic": "Cubic kernel",
+}
+
+SEEDS = [0, 1, 2, 3, 4]
+
+PLOT_SEED = 0
+
+
+# %%
+# RBF and WBGeo helper functions
 
 def apply_rbf_kernel(group, kernel_name):
     """
@@ -84,11 +122,18 @@ def apply_rbf_kernel(group, kernel_name):
 
 
 def get_group_by_name(frame, group_name):
+    """
+    Return a structural group from a WBGeo structural frame by name.
+    """
     for group in frame.structural_groups:
         if group.name == group_name:
             return group
+
     raise ValueError(f"Group not found: {group_name}")
 
+
+# %%
+# Evaluation functions
 
 def extract_interface_z_from_scalar_field(scalar_field, target_scalar_value, grid):
     """
@@ -145,10 +190,18 @@ def evaluate_result_against_ground_truth(result, grid, interface_func, tolerance
     metrics = {
         "rmse_lower": rmse(true_lower, pred_lower),
         "mae_lower": mae(true_lower, pred_lower),
-        "quality_lower_percent": quality_match_percent(true_lower, pred_lower, tolerance),
+        "quality_lower_percent": quality_match_percent(
+            true_lower,
+            pred_lower,
+            tolerance,
+        ),
         "rmse_upper": rmse(true_upper, pred_upper),
         "mae_upper": mae(true_upper, pred_upper),
-        "quality_upper_percent": quality_match_percent(true_upper, pred_upper, tolerance),
+        "quality_upper_percent": quality_match_percent(
+            true_upper,
+            pred_upper,
+            tolerance,
+        ),
     }
 
     metrics["quality_mean_percent"] = (
@@ -181,6 +234,8 @@ def evaluate_result_against_ground_truth(result, grid, interface_func, tolerance
     if predicted_lithology is None:
         raise ValueError("WBGeo did not return a lithology block.")
 
+    predicted_lithology = np.asarray(predicted_lithology)
+
     metrics["lithology_match_percent"] = lithology_match_percent(
         true_lithology,
         predicted_lithology,
@@ -197,6 +252,9 @@ def evaluate_result_against_ground_truth(result, grid, interface_func, tolerance
 
     return metrics, surfaces
 
+
+# %%
+# Single-case runner
 
 def run_single_case(
     scenario_name,
@@ -215,15 +273,14 @@ def run_single_case(
     print(f"Scenario: {scenario_name}")
     print(f"Sampling method: {sampling_method}")
     print(f"Kernel: {kernel_name}")
+    print(f"Seed: {seed}")
     print("=" * 80)
 
-    x_min, x_max = 0, 1000
-    y_min, y_max = 0, 1000
-    z_min, z_max = 0, 1000
+    x_min, x_max, y_min, y_max, z_min, z_max = GRID_EXTENT
 
     grid = RegularGrid(
-        extent=(x_min, x_max, y_min, y_max, z_min, z_max),
-        resolution=(50, 50, 50),
+        extent=GRID_EXTENT,
+        resolution=GRID_RESOLUTION,
     )
 
     interface_func = lambda x, y: sinfold_two_layer_interfaces(
@@ -255,7 +312,7 @@ def run_single_case(
     )
 
     data_elements = InputData_StructuralElements(
-        name=f"{scenario_name}_{sampling_method}_{kernel_name}",
+        name=f"{scenario_name}_{sampling_method}_{kernel_name}_seed{seed}",
         mapping_object={"Strat_Series1": ("rock2", "rock1")},
         surface_points=surface_points_df,
         orientations=orientations_df,
@@ -277,13 +334,11 @@ def run_single_case(
         verbose=verbose,
     )
 
-    tolerance = 10.0
-
     metrics, surfaces = evaluate_result_against_ground_truth(
         result=result,
         grid=grid,
         interface_func=interface_func,
-        tolerance=tolerance,
+        tolerance=TOLERANCE,
     )
 
     return {
@@ -293,10 +348,13 @@ def run_single_case(
         "sampling_method": sampling_method,
         "kernel": kernel_name,
         "seed": seed,
-        "tolerance": tolerance,
+        "tolerance": TOLERANCE,
         **metrics,
     }, surfaces, surface_points_df
 
+
+# %%
+# Plotting functions
 
 def plot_comparison(
     all_surfaces,
@@ -311,42 +369,16 @@ def plot_comparison(
     Rows = sampling methods
     Columns = RBF kernels
     """
-    sampling_methods = [
-        "regular_dense",
-        "irregular_dense",
-        "irregular_sparse",
-        "one_side_sparse",
-    ]
-
-    sampling_labels = {
-        "regular_dense": "Regular dense",
-        "irregular_dense": "Irregular dense",
-        "irregular_sparse": "Irregular sparse",
-        "one_side_sparse": "One-side sparse",
-    }
-
-    kernels = [
-        "default",
-        "linear",
-        "cubic",
-    ]
-
-    kernel_labels = {
-        "default": "Default kernel",
-        "linear": "Linear kernel",
-        "cubic": "Cubic kernel",
-    }
-
     fig, axes = plt.subplots(
-        nrows=len(sampling_methods),
-        ncols=len(kernels),
+        nrows=len(SAMPLING_METHODS),
+        ncols=len(KERNELS),
         figsize=(14, 11),
         sharex=True,
         sharey=True,
     )
 
-    for row, sampling_method in enumerate(sampling_methods):
-        for col, kernel in enumerate(kernels):
+    for row, sampling_method in enumerate(SAMPLING_METHODS):
+        for col, kernel in enumerate(KERNELS):
             ax = axes[row, col]
 
             key = (sampling_method, kernel)
@@ -408,7 +440,7 @@ def plot_comparison(
                 label="Input samples",
             )
 
-            # Quality match values
+            # Quality match values for the representative seed
             row_match = results_df[
                 (results_df["sampling_method"] == sampling_method)
                 & (results_df["kernel"] == kernel)
@@ -436,7 +468,7 @@ def plot_comparison(
             # Column titles only on top row
             if row == 0:
                 ax.set_title(
-                    kernel_labels[kernel],
+                    KERNEL_LABELS[kernel],
                     fontsize=12,
                     fontweight="bold",
                     pad=12,
@@ -445,7 +477,7 @@ def plot_comparison(
             # Row labels only on left column
             if col == 0:
                 ax.set_ylabel(
-                    f"{sampling_labels[sampling_method]}\nZ",
+                    f"{SAMPLING_LABELS[sampling_method]}\nZ",
                     fontsize=11,
                     fontweight="bold",
                 )
@@ -453,7 +485,7 @@ def plot_comparison(
                 ax.set_ylabel("")
 
             # X label only bottom row
-            if row == len(sampling_methods) - 1:
+            if row == len(SAMPLING_METHODS) - 1:
                 ax.set_xlabel("X", fontsize=11)
 
             ax.grid(True, alpha=0.25, linewidth=0.6)
@@ -490,57 +522,87 @@ def plot_comparison(
     plt.close(fig)
 
 
-def run_sampling_kernel_experiment():
-    os.makedirs("results", exist_ok=True)
+# %%
+# Debug runners
 
-    sampling_methods = [
-        "regular_dense",
-        "irregular_dense",
-        "irregular_sparse",
-        "one_side_sparse",
-    ]
+def run_debug_single_case():
+    """
+    Run one small test case without running the full benchmark.
+    Useful for checking whether the workflow still works after edits.
+    """
+    metrics_row, surfaces, surface_points_df = run_single_case(
+        scenario_name="gentle_fold",
+        sampling_method="irregular_sparse",
+        kernel_name="default",
+        seed=0,
+        verbose=False,
+    )
 
-    kernels = [
-        "default",
-        "linear",
-        "cubic",
-    ]
+    print("\nDebug single-case metrics:")
+    print(pd.Series(metrics_row))
 
-    all_rows = []
+    return metrics_row, surfaces, surface_points_df
 
-    for scenario_name, scenario in SCENARIOS.items():
-        print("\n" + "#" * 90)
-        print(f"Running scenario: {scenario_name} ({scenario['label']})")
-        print("#" * 90)
 
-        scenario_rows = []
-        all_surfaces = {}
-        all_surface_points = {}
+def run_one_scenario(
+    scenario_name,
+    seeds=None,
+    plot_seed=PLOT_SEED,
+    create_plot=True,
+):
+    """
+    Run all sampling methods and kernels for one scenario.
 
-        for sampling_method in sampling_methods:
-            for kernel in kernels:
+    This is useful when testing one scenario independently instead of running
+    the full Phase 1 benchmark suite.
+    """
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+
+    if seeds is None:
+        seeds = SEEDS
+
+    scenario = SCENARIOS[scenario_name]
+
+    print("\n" + "#" * 90)
+    print(f"Running scenario: {scenario_name} ({scenario['label']})")
+    print("#" * 90)
+
+    scenario_rows = []
+    all_surfaces = {}
+    all_surface_points = {}
+    plot_rows = []
+
+    for sampling_method in SAMPLING_METHODS:
+        for kernel in KERNELS:
+            for seed in seeds:
                 metrics_row, surfaces, surface_points_df = run_single_case(
                     scenario_name=scenario_name,
                     sampling_method=sampling_method,
                     kernel_name=kernel,
-                    seed=42,
+                    seed=seed,
                     verbose=False,
                 )
 
                 scenario_rows.append(metrics_row)
-                all_rows.append(metrics_row)
 
-                all_surfaces[(sampling_method, kernel)] = surfaces
-                all_surface_points[(sampling_method, kernel)] = surface_points_df
+                # Keep only one seed for visualization.
+                if seed == plot_seed:
+                    plot_rows.append(metrics_row)
+                    all_surfaces[(sampling_method, kernel)] = surfaces
+                    all_surface_points[(sampling_method, kernel)] = surface_points_df
 
-        scenario_results_df = pd.DataFrame(scenario_rows)
+    if create_plot:
+        scenario_plot_df = pd.DataFrame(plot_rows)
 
-        plot_path = f"results/phase1_{scenario_name}_sampling_kernel_lithology.png"
+        plot_path = os.path.join(
+            RESULTS_DIR,
+            f"phase1_{scenario_name}_sampling_kernel_lithology_seed{plot_seed}.png",
+        )
 
         plot_comparison(
             all_surfaces=all_surfaces,
             all_surface_points=all_surface_points,
-            results_df=scenario_results_df,
+            results_df=scenario_plot_df,
             scenario_label=scenario["label"],
             output_path=plot_path,
         )
@@ -548,17 +610,91 @@ def run_sampling_kernel_experiment():
         print("\nScenario plot saved to:")
         print(plot_path)
 
-    results_df = pd.DataFrame(all_rows)
+    return scenario_rows
 
-    csv_path = "results/phase1_benchmark_suite_results.csv"
-    results_df.to_csv(csv_path, index=False)
 
-    print("\nCombined Phase 1 benchmark results saved to:")
-    print(csv_path)
+# %%
+# Full Phase 1 benchmark runner
+
+def run_sampling_kernel_experiment():
+    """
+    Run the full Phase 1 benchmark suite:
+    scenarios x sampling methods x kernels x seeds.
+    """
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+
+    all_rows = []
+
+    for scenario_name in SCENARIOS:
+        scenario_rows = run_one_scenario(
+            scenario_name=scenario_name,
+            seeds=SEEDS,
+            plot_seed=PLOT_SEED,
+            create_plot=True,
+        )
+
+        all_rows.extend(scenario_rows)
+
+    all_results_df = pd.DataFrame(all_rows)
+
+    all_results_path = os.path.join(
+        RESULTS_DIR,
+        "phase1_benchmark_suite_results_all_seeds.csv",
+    )
+    all_results_df.to_csv(all_results_path, index=False)
+
+    summary_columns = [
+        "lithology_match_percent",
+        "quality_mean_percent",
+        "rmse_lower",
+        "rmse_upper",
+        "mae_lower",
+        "mae_upper",
+    ]
+
+    summary_df = (
+        all_results_df
+        .groupby(
+            [
+                "scenario",
+                "scenario_label",
+                "complexity",
+                "sampling_method",
+                "kernel",
+            ],
+            as_index=False,
+        )[summary_columns]
+        .agg(["mean", "std"])
+    )
+
+    # Flatten column names after aggregation.
+    summary_df.columns = [
+        "_".join(col).rstrip("_")
+        if isinstance(col, tuple)
+        else col
+        for col in summary_df.columns
+    ]
+
+    summary_path = os.path.join(
+        RESULTS_DIR,
+        "phase1_benchmark_suite_summary.csv",
+    )
+    summary_df.to_csv(summary_path, index=False)
+
+    print("\nAll-seed Phase 1 benchmark results saved to:")
+    print(all_results_path)
+
+    print("\nSummary statistics saved to:")
+    print(summary_path)
 
     print("\nSummary:")
-    print(results_df)
+    print(summary_df)
 
+    return all_results_df, summary_df
+
+
+# %%
+# Script entry point
 
 if __name__ == "__main__":
     run_sampling_kernel_experiment()
