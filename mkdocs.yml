@@ -4,7 +4,7 @@ site_url: https://wbgeo.pages.rwth-aachen.de/codebase
 repo_url: https://git.rwth-aachen.de/wbgeo
 theme:
   name: material
-  logo: 'fontawesome/solid/desktop'
+  logo: 'img/logo.png'
   features:
     - navigation.instant
     - search.highlight
@@ -13,6 +13,10 @@ theme:
     - navigation.footer
 markdown_extensions:
   - attr_list
+  - md_in_html
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
   - pymdownx.highlight:
       anchor_linenums: true
       line_spans: __span
@@ -21,23 +25,29 @@ markdown_extensions:
   - pymdownx.snippets
   - pymdownx.superfences
 plugins:
-  - search
+  - search:
+  - mkdocstrings:
+  - gen-files:
+      scripts:
+        - docs/scripts/gen_ref_pages.py
+  - literate-nav:
+      nav_file: SUMMARY.md
 nav:
   - index.md
-  - Installation Guide: InstallationGuide.md
+  - Installation Guide:
+    - installation/index.md
+    - Visual Editor: installation/visual.md
+    - Codebase: installation/codebase.md
   - Components:
       - components/index.md
-      - Data Loading: components/todo.md
-      - Interpolation: components/todo.md
-      - Meshing: components/todo.md
-      - Process Simulation: components/todo.md
-      - Visualization: components/todo.md
+      - Structural Modeling: components/structural_modeling/Manual_structural_modeling.md
+      - Meshing: components/meshing/Manual_meshing.md
+      - Process Simulation: components/simulation/Manual_simulation.md
+      - Visualization: components/visualization/Manual_visualization.md
   - Developer's Guide:
       - developers/index.md
-      - Installation: developers/installation.md
       - Components: developers/components.md
       - Types: developers/types.md
       - Local execution: developers/local.md
-  - Publications: Publications.md
 
 copyright: '(c) https://git.rwth-aachen.de/wbgeo/'
