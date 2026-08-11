@@ -5,6 +5,8 @@ import os
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 
 from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
 from core.object_components import InputData_StructuralElements
@@ -92,6 +94,13 @@ KERNEL_LABELS = {
 SEEDS = [0, 1, 2, 3, 4]
 
 PLOT_SEED = 0
+
+CREATE_2D_PLOTS = True
+CREATE_3D_PLOTS = True
+SHOW_PLOTS = False
+
+# Downsample 3D surfaces to keep figures clean and light.
+PLOT_3D_SURFACE_STEP = 3
 
 
 # %%
@@ -362,6 +371,7 @@ def plot_comparison(
     results_df,
     scenario_label,
     output_path,
+    show_plot=False,
 ):
     """
     Plot 4 sampling methods x 3 kernels as clean X-Z cross-sections.
@@ -519,6 +529,231 @@ def plot_comparison(
 
     plt.tight_layout(rect=[0.04, 0.08, 1.0, 0.93])
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
+
+    if show_plot:
+        plt.show(block=True)
+
+    plt.close(fig)
+
+
+# %%
+# 3D plotting functions
+
+def plot_comparison_3d(
+    all_surfaces,
+    all_surface_points,
+    results_df,
+    scenario_label,
+    output_path,
+    surface_step=PLOT_3D_SURFACE_STEP,
+    show_plot=False,
+):
+    """
+    Plot 4 sampling methods x 3 kernels as clean 3D interface comparisons.
+
+    The 3D figure shows:
+        - analytical ground-truth interfaces as translucent surfaces
+        - predicted interfaces as wireframes
+        - sampled input points as small 3D markers
+
+    Rows = sampling methods
+    Columns = RBF kernels
+    """
+    fig = plt.figure(figsize=(16, 13))
+
+    for row, sampling_method in enumerate(SAMPLING_METHODS):
+        for col, kernel in enumerate(KERNELS):
+            panel_index = row * len(KERNELS) + col + 1
+            ax = fig.add_subplot(
+                len(SAMPLING_METHODS),
+                len(KERNELS),
+                panel_index,
+                projection="3d",
+            )
+
+            key = (sampling_method, kernel)
+            surfaces = all_surfaces[key]
+            points = all_surface_points[key]
+
+            X = surfaces["X"]
+            Y = surfaces["Y"]
+            true_lower = surfaces["true_lower"]
+            true_upper = surfaces["true_upper"]
+            pred_lower = surfaces["pred_lower"]
+            pred_upper = surfaces["pred_upper"]
+
+            # Downsample surfaces to avoid clutter and heavy rendering.
+            Xs = X[::surface_step, ::surface_step]
+            Ys = Y[::surface_step, ::surface_step]
+            true_lower_s = true_lower[::surface_step, ::surface_step]
+            true_upper_s = true_upper[::surface_step, ::surface_step]
+            pred_lower_s = pred_lower[::surface_step, ::surface_step]
+            pred_upper_s = pred_upper[::surface_step, ::surface_step]
+
+            # Ground-truth surfaces
+            ax.plot_surface(
+                Xs,
+                Ys,
+                true_lower_s,
+                color="lightgray",
+                alpha=0.35,
+                linewidth=0,
+                antialiased=True,
+                shade=True,
+            )
+            ax.plot_surface(
+                Xs,
+                Ys,
+                true_upper_s,
+                color="silver",
+                alpha=0.28,
+                linewidth=0,
+                antialiased=True,
+                shade=True,
+            )
+
+            # Predicted wireframes
+            ax.plot_wireframe(
+                Xs,
+                Ys,
+                pred_lower_s,
+                color="#1f77b4",
+                linewidth=0.8,
+                rstride=1,
+                cstride=1,
+                alpha=0.9,
+            )
+            ax.plot_wireframe(
+                Xs,
+                Ys,
+                pred_upper_s,
+                color="#ff7f0e",
+                linewidth=0.8,
+                rstride=1,
+                cstride=1,
+                alpha=0.9,
+            )
+
+            # Input samples
+            ax.scatter(
+                points["X"],
+                points["Y"],
+                points["Z"],
+                s=8,
+                color="tab:green",
+                alpha=0.35,
+                depthshade=False,
+            )
+
+            row_match = results_df[
+                (results_df["sampling_method"] == sampling_method)
+                & (results_df["kernel"] == kernel)
+            ].iloc[0]
+
+            interface_match = row_match["quality_mean_percent"]
+            lithology_match = row_match["lithology_match_percent"]
+
+            if row == 0:
+                ax.set_title(
+                    KERNEL_LABELS[kernel],
+                    fontsize=11,
+                    fontweight="bold",
+                    pad=10,
+                )
+
+            if col == 0:
+                ax.text2D(
+                    -0.18,
+                    0.5,
+                    SAMPLING_LABELS[sampling_method],
+                    transform=ax.transAxes,
+                    rotation=90,
+                    va="center",
+                    ha="center",
+                    fontsize=10,
+                    fontweight="bold",
+                )
+
+            ax.text2D(
+                0.03,
+                0.93,
+                f"Interface: {interface_match:.1f}%\nLithology: {lithology_match:.1f}%",
+                transform=ax.transAxes,
+                ha="left",
+                va="top",
+                fontsize=8,
+                bbox=dict(
+                    boxstyle="round,pad=0.25",
+                    facecolor="white",
+                    edgecolor="lightgray",
+                    alpha=0.9,
+                ),
+            )
+
+            ax.set_xlabel("X", fontsize=8, labelpad=-1)
+            ax.set_ylabel("Y", fontsize=8, labelpad=-1)
+            ax.set_zlabel("Z", fontsize=8, labelpad=-1)
+
+            ax.set_xlim(GRID_EXTENT[0], GRID_EXTENT[1])
+            ax.set_ylim(GRID_EXTENT[2], GRID_EXTENT[3])
+            ax.set_zlim(GRID_EXTENT[4], GRID_EXTENT[5])
+
+            ax.view_init(elev=23, azim=-128)
+            ax.tick_params(axis="both", labelsize=7, pad=0)
+
+            try:
+                ax.set_box_aspect((1.0, 1.0, 0.65))
+            except Exception:
+                pass
+
+            ax.grid(True, alpha=0.2)
+
+    legend_handles = [
+        Patch(facecolor="lightgray", edgecolor="lightgray", alpha=0.35, label="Ground truth lower"),
+        Patch(facecolor="silver", edgecolor="silver", alpha=0.28, label="Ground truth upper"),
+        Line2D([0], [0], color="#1f77b4", linewidth=1.8, label="Predicted lower"),
+        Line2D([0], [0], color="#ff7f0e", linewidth=1.8, label="Predicted upper"),
+        Line2D(
+            [0],
+            [0],
+            marker="o",
+            color="w",
+            markerfacecolor="tab:green",
+            markersize=6,
+            alpha=0.55,
+            label="Input samples",
+        ),
+    ]
+
+    fig.legend(
+        handles=legend_handles,
+        loc="lower center",
+        ncol=5,
+        frameon=False,
+        fontsize=10,
+    )
+
+    fig.suptitle(
+        f"{scenario_label}: 3D Ground Truth and WBGeo RBF Reconstruction",
+        fontsize=16,
+        fontweight="bold",
+        y=0.985,
+    )
+
+    fig.text(
+        0.5,
+        0.952,
+        "Translucent surfaces show analytical ground truth; wireframes show reconstructed interfaces",
+        ha="center",
+        fontsize=11,
+    )
+
+    plt.tight_layout(rect=[0.03, 0.08, 1.0, 0.93])
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+
+    if show_plot:
+        plt.show(block=True)
+
     plt.close(fig)
 
 
@@ -549,6 +784,9 @@ def run_one_scenario(
     seeds=None,
     plot_seed=PLOT_SEED,
     create_plot=True,
+    create_2d_plot=CREATE_2D_PLOTS,
+    create_3d_plot=CREATE_3D_PLOTS,
+    show_plots=SHOW_PLOTS,
 ):
     """
     Run all sampling methods and kernels for one scenario.
@@ -560,6 +798,12 @@ def run_one_scenario(
 
     if seeds is None:
         seeds = SEEDS
+
+    # Backward-compatible switch:
+    # create_plot=False disables both 2D and 3D diagnostic figures.
+    if not create_plot:
+        create_2d_plot = False
+        create_3d_plot = False
 
     scenario = SCENARIOS[scenario_name]
 
@@ -591,12 +835,12 @@ def run_one_scenario(
                     all_surfaces[(sampling_method, kernel)] = surfaces
                     all_surface_points[(sampling_method, kernel)] = surface_points_df
 
-    if create_plot:
-        scenario_plot_df = pd.DataFrame(plot_rows)
+    scenario_plot_df = pd.DataFrame(plot_rows)
 
-        plot_path = os.path.join(
+    if create_2d_plot:
+        plot_2d_path = os.path.join(
             RESULTS_DIR,
-            f"phase1_{scenario_name}_sampling_kernel_lithology_seed{plot_seed}.png",
+            f"phase1_{scenario_name}_sampling_kernel_lithology_2d_seed{plot_seed}.png",
         )
 
         plot_comparison(
@@ -604,11 +848,31 @@ def run_one_scenario(
             all_surface_points=all_surface_points,
             results_df=scenario_plot_df,
             scenario_label=scenario["label"],
-            output_path=plot_path,
+            output_path=plot_2d_path,
+            show_plot=show_plots,
         )
 
-        print("\nScenario plot saved to:")
-        print(plot_path)
+        print("\n2D scenario plot saved to:")
+        print(plot_2d_path)
+
+    if create_3d_plot:
+        plot_3d_path = os.path.join(
+            RESULTS_DIR,
+            f"phase1_{scenario_name}_sampling_kernel_lithology_3d_seed{plot_seed}.png",
+        )
+
+        plot_comparison_3d(
+            all_surfaces=all_surfaces,
+            all_surface_points=all_surface_points,
+            results_df=scenario_plot_df,
+            scenario_label=scenario["label"],
+            output_path=plot_3d_path,
+            surface_step=PLOT_3D_SURFACE_STEP,
+            show_plot=show_plots,
+        )
+
+        print("\n3D scenario plot saved to:")
+        print(plot_3d_path)
 
     return scenario_rows
 
@@ -631,6 +895,9 @@ def run_sampling_kernel_experiment():
             seeds=SEEDS,
             plot_seed=PLOT_SEED,
             create_plot=True,
+            create_2d_plot=CREATE_2D_PLOTS,
+            create_3d_plot=CREATE_3D_PLOTS,
+            show_plots=SHOW_PLOTS,
         )
 
         all_rows.extend(scenario_rows)
