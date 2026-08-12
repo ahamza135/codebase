@@ -106,15 +106,35 @@ PLOT_3D_SURFACE_STEP = 3
 # %%
 # RBF and WBGeo helper functions
 
-def apply_rbf_kernel(group, kernel_name):
+def apply_rbf_kernel(group, kernel_name, rbf_params=None):
     """
-    Apply RBF kernel settings.
+    Apply RBF interpolation settings.
 
-    kernel_name:
-        default -> keep WBGeo default parameters
-        linear  -> use linear RBF kernel
-        cubic   -> use cubic RBF kernel
+    Phase 1:
+        rbf_params=None keeps the existing benchmark behaviour.
+
+    Phase 2:
+        rbf_params can provide custom numerical RBF parameters,
+        for example smoothing, epsilon, and neighbors.
     """
+    # Custom parameter mode for sensitivity analysis.
+    if rbf_params is not None:
+        params = {
+            "kernel": kernel_name,
+            "smoothing": 0.05,
+            "epsilon": None,
+            "neighbors": None,
+        }
+
+        params.update(rbf_params)
+
+        group.configure_interpolation_params(**params)
+
+        print(f"Applied custom RBF parameters: {kernel_name}")
+        print(group.get_interpolation_params())
+        return
+
+    # Existing Phase 1 behaviour.
     if kernel_name == "default":
         print("Using WBGeo default RBF parameters.")
         return
@@ -271,6 +291,7 @@ def run_single_case(
     kernel_name,
     seed=42,
     verbose=False,
+    rbf_params=None,
 ):
     """
     Run one WBGeo interpolation case:
@@ -335,7 +356,11 @@ def run_single_case(
     group = get_group_by_name(frame, "Strat_Series1")
     group.set_interpolation_method("Radial Basis Function")
 
-    apply_rbf_kernel(group, kernel_name)
+    apply_rbf_kernel(
+        group,
+        kernel_name,
+        rbf_params=rbf_params,
+    )
 
     result = general.compute_structural_model(
         frame,
@@ -755,6 +780,354 @@ def plot_comparison_3d(
         plt.show(block=True)
 
     plt.close(fig)
+
+# %%
+# Single-case plotting functions
+
+def plot_single_case_2d(
+    surfaces,
+    surface_points_df,
+    metrics_row,
+    scenario_label,
+    sampling_method,
+    kernel_name,
+    output_path,
+    show_plot=False,
+):
+    """
+    Plot one individual case as a clean 2D X-Z cross-section.
+    """
+    X = surfaces["X"]
+    true_lower = surfaces["true_lower"]
+    true_upper = surfaces["true_upper"]
+    pred_lower = surfaces["pred_lower"]
+    pred_upper = surfaces["pred_upper"]
+
+    mid_y = X.shape[1] // 2
+    x_line = X[:, mid_y]
+
+    fig, ax = plt.subplots(figsize=(9, 6))
+
+    ax.plot(
+        x_line,
+        true_lower[:, mid_y],
+        color="black",
+        linewidth=2.4,
+        label="Ground truth lower",
+    )
+    ax.plot(
+        x_line,
+        true_upper[:, mid_y],
+        color="dimgray",
+        linewidth=2.4,
+        label="Ground truth upper",
+    )
+
+    ax.plot(
+        x_line,
+        pred_lower[:, mid_y],
+        color="#1f77b4",
+        linestyle="--",
+        linewidth=2.0,
+        label="Predicted lower",
+    )
+    ax.plot(
+        x_line,
+        pred_upper[:, mid_y],
+        color="#ff7f0e",
+        linestyle="--",
+        linewidth=2.0,
+        label="Predicted upper",
+    )
+
+    ax.scatter(
+        surface_points_df["X"],
+        surface_points_df["Z"],
+        s=14,
+        color="tab:green",
+        alpha=0.35,
+        edgecolors="none",
+        label="Input samples",
+    )
+
+    interface_match = metrics_row["quality_mean_percent"]
+    lithology_match = metrics_row["lithology_match_percent"]
+
+    ax.text(
+        0.03,
+        0.95,
+        f"Interface match: {interface_match:.1f}%\nLithology match: {lithology_match:.1f}%",
+        transform=ax.transAxes,
+        ha="left",
+        va="top",
+        fontsize=10,
+        bbox=dict(
+            boxstyle="round,pad=0.35",
+            facecolor="white",
+            edgecolor="lightgray",
+            alpha=0.95,
+        ),
+    )
+
+    ax.set_title(
+        f"{scenario_label} | {SAMPLING_LABELS[sampling_method]} | {KERNEL_LABELS[kernel_name]}",
+        fontsize=13,
+        fontweight="bold",
+        pad=12,
+    )
+
+    ax.set_xlabel("X")
+    ax.set_ylabel("Z")
+    ax.grid(True, alpha=0.25, linewidth=0.7)
+    ax.legend(loc="lower center", ncol=3, frameon=False, fontsize=9)
+
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+
+    if show_plot:
+        plt.show(block=True)
+
+    plt.close(fig)
+
+
+def plot_single_case_3d(
+    surfaces,
+    surface_points_df,
+    metrics_row,
+    scenario_label,
+    sampling_method,
+    kernel_name,
+    output_path,
+    surface_step=PLOT_3D_SURFACE_STEP,
+    show_plot=False,
+):
+    """
+    Plot one individual case as a clean 3D ground-truth vs prediction figure.
+    """
+    X = surfaces["X"]
+    Y = surfaces["Y"]
+    true_lower = surfaces["true_lower"]
+    true_upper = surfaces["true_upper"]
+    pred_lower = surfaces["pred_lower"]
+    pred_upper = surfaces["pred_upper"]
+
+    Xs = X[::surface_step, ::surface_step]
+    Ys = Y[::surface_step, ::surface_step]
+    true_lower_s = true_lower[::surface_step, ::surface_step]
+    true_upper_s = true_upper[::surface_step, ::surface_step]
+    pred_lower_s = pred_lower[::surface_step, ::surface_step]
+    pred_upper_s = pred_upper[::surface_step, ::surface_step]
+
+    fig = plt.figure(figsize=(9, 7))
+    ax = fig.add_subplot(111, projection="3d")
+
+    ax.plot_surface(
+        Xs,
+        Ys,
+        true_lower_s,
+        color="lightgray",
+        alpha=0.35,
+        linewidth=0,
+        antialiased=True,
+        shade=True,
+    )
+    ax.plot_surface(
+        Xs,
+        Ys,
+        true_upper_s,
+        color="silver",
+        alpha=0.28,
+        linewidth=0,
+        antialiased=True,
+        shade=True,
+    )
+
+    ax.plot_wireframe(
+        Xs,
+        Ys,
+        pred_lower_s,
+        color="#1f77b4",
+        linewidth=0.9,
+        rstride=1,
+        cstride=1,
+        alpha=0.9,
+    )
+    ax.plot_wireframe(
+        Xs,
+        Ys,
+        pred_upper_s,
+        color="#ff7f0e",
+        linewidth=0.9,
+        rstride=1,
+        cstride=1,
+        alpha=0.9,
+    )
+
+    ax.scatter(
+        surface_points_df["X"],
+        surface_points_df["Y"],
+        surface_points_df["Z"],
+        s=12,
+        color="tab:green",
+        alpha=0.4,
+        depthshade=False,
+    )
+
+    interface_match = metrics_row["quality_mean_percent"]
+    lithology_match = metrics_row["lithology_match_percent"]
+
+    ax.text2D(
+        0.03,
+        0.95,
+        f"Interface match: {interface_match:.1f}%\nLithology match: {lithology_match:.1f}%",
+        transform=ax.transAxes,
+        ha="left",
+        va="top",
+        fontsize=10,
+        bbox=dict(
+            boxstyle="round,pad=0.35",
+            facecolor="white",
+            edgecolor="lightgray",
+            alpha=0.95,
+        ),
+    )
+
+    ax.set_title(
+        f"{scenario_label} | {SAMPLING_LABELS[sampling_method]} | {KERNEL_LABELS[kernel_name]}",
+        fontsize=13,
+        fontweight="bold",
+        pad=14,
+    )
+
+    ax.set_xlabel("X", labelpad=4)
+    ax.set_ylabel("Y", labelpad=4)
+    ax.set_zlabel("Z", labelpad=4)
+
+    ax.set_xlim(GRID_EXTENT[0], GRID_EXTENT[1])
+    ax.set_ylim(GRID_EXTENT[2], GRID_EXTENT[3])
+    ax.set_zlim(GRID_EXTENT[4], GRID_EXTENT[5])
+
+    ax.view_init(elev=25, azim=-130)
+
+    try:
+        ax.set_box_aspect((1.0, 1.0, 0.65))
+    except Exception:
+        pass
+
+    legend_handles = [
+        Patch(facecolor="lightgray", edgecolor="lightgray", alpha=0.35, label="Ground truth lower"),
+        Patch(facecolor="silver", edgecolor="silver", alpha=0.28, label="Ground truth upper"),
+        Line2D([0], [0], color="#1f77b4", linewidth=2.0, label="Predicted lower"),
+        Line2D([0], [0], color="#ff7f0e", linewidth=2.0, label="Predicted upper"),
+        Line2D(
+            [0],
+            [0],
+            marker="o",
+            color="w",
+            markerfacecolor="tab:green",
+            markersize=7,
+            alpha=0.55,
+            label="Input samples",
+        ),
+    ]
+
+    ax.legend(
+        handles=legend_handles,
+        loc="lower center",
+        bbox_to_anchor=(0.5, -0.12),
+        ncol=3,
+        frameon=False,
+        fontsize=9,
+    )
+
+    ax.grid(True, alpha=0.2)
+
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+
+    if show_plot:
+        plt.show(block=True)
+
+    plt.close(fig)
+
+
+def run_and_plot_single_case(
+    scenario_name="gentle_fold",
+    sampling_method="irregular_sparse",
+    kernel_name="default",
+    seed=0,
+    create_2d_plot=True,
+    create_3d_plot=True,
+    show_plots=SHOW_PLOTS,
+):
+    """
+    Run and plot one individual experiment case.
+
+    This is useful for detailed inspection of one scenario/sampling/kernel/seed
+    combination without running the full comparison grid.
+    """
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+
+    metrics_row, surfaces, surface_points_df = run_single_case(
+        scenario_name=scenario_name,
+        sampling_method=sampling_method,
+        kernel_name=kernel_name,
+        seed=seed,
+        verbose=False,
+    )
+
+    scenario_label = SCENARIOS[scenario_name]["label"]
+
+    base_name = (
+        f"phase1_single_{scenario_name}_"
+        f"{sampling_method}_{kernel_name}_seed{seed}"
+    )
+
+    if create_2d_plot:
+        output_2d_path = os.path.join(
+            RESULTS_DIR,
+            f"{base_name}_2d.png",
+        )
+
+        plot_single_case_2d(
+            surfaces=surfaces,
+            surface_points_df=surface_points_df,
+            metrics_row=metrics_row,
+            scenario_label=scenario_label,
+            sampling_method=sampling_method,
+            kernel_name=kernel_name,
+            output_path=output_2d_path,
+            show_plot=show_plots,
+        )
+
+        print("\nSingle-case 2D plot saved to:")
+        print(output_2d_path)
+
+    if create_3d_plot:
+        output_3d_path = os.path.join(
+            RESULTS_DIR,
+            f"{base_name}_3d.png",
+        )
+
+        plot_single_case_3d(
+            surfaces=surfaces,
+            surface_points_df=surface_points_df,
+            metrics_row=metrics_row,
+            scenario_label=scenario_label,
+            sampling_method=sampling_method,
+            kernel_name=kernel_name,
+            output_path=output_3d_path,
+            surface_step=PLOT_3D_SURFACE_STEP,
+            show_plot=show_plots,
+        )
+
+        print("\nSingle-case 3D plot saved to:")
+        print(output_3d_path)
+
+    print("\nSingle-case metrics:")
+    print(pd.Series(metrics_row))
+
+    return metrics_row, surfaces, surface_points_df
 
 
 # %%
