@@ -105,5 +105,64 @@ python -B -m pytest tests/thesis_AHS -x -q -s -p no:cacheprovider
 
 The scientific regression tests compare JSON with direct worker results and merged
 CSV values with JSON exactly. Historical CSV metrics retain the established
-absolute tolerance of `1e-12` with zero relative tolerance. This execution layer
-performs no sensitivity analysis and includes no scheduler submission scripts.
+absolute tolerance of `1e-12` with zero relative tolerance. The execution commands
+above are separate from analysis and include no scheduler submission scripts.
+
+## Shared Morris analysis and reports
+
+After a complete merge, run:
+
+```powershell
+python -m thesis_AHS.execution.analyze_results --experiment results/pipeline/my_gentle_fold
+```
+
+Analysis reads frozen configuration, saved design, and `merged/runs.csv`. It
+validates completeness, identity, design/physical parameters, finite responses,
+row order, and complete Morris trajectories before analyzing all configured
+responses. Partial tables and failed/missing cases are refused. There is no
+incomplete Morris preview. No geological model code is imported or executed.
+
+The configured bootstrap seed, resample count, confidence level, scaling setting,
+and Morris levels are preserved. The parameter registry supplies factor names and
+bounds, and their order must match the saved design. The historical regression
+configurations keep `log10_smoothing` bounds `[2, 5]`; these reports do not refine
+that scientific range.
+
+Outputs are:
+
+```text
+analysis/morris_rankings.csv
+analysis/relative_importance.csv
+analysis/response_summary.csv
+analysis/best_worst_runs.csv
+analysis/execution_summary.json
+summary.txt
+figures/morris/<response>/mu_star_ranking.png
+figures/morris/<response>/mu_star_vs_sigma.png
+figures/morris/relative_importance.png
+```
+
+The four responses retain their existing names and columns. Match percentages are
+higher-is-better; RMSE and MAE are lower-is-better. Response standard deviations
+use `ddof=1`. Best/worst ties list all tied run IDs and display the lowest run ID
+as representative. Equal Morris `mu_star` values share a rank, with subsequent
+ranks reflecting the tied positions (for example, 1, 1, 3).
+
+Relative importance is `mu_star / maximum mu_star within the same response`.
+Each nonzero response therefore has maximum 1 by construction; all-zero responses
+remain at zero. This is normalization for comparison, not percentage of explained
+variance. The cross-response figure states this explicitly. Figures use standalone
+Agg canvases, without interactive plotting, and follow `output.summary_plots`.
+
+Execution reporting separates summed model runtime from the elapsed window between
+the earliest recorded start and latest finish. Gaps contribute to that window.
+The merged table represents the latest successful attempt per run, so earlier
+attempt runtimes are not included. Missing timings are reported as unknown,
+never as zero.
+
+The archival examples `results/pipeline/phase4_historical_gentle_fold` and
+`results/pipeline/phase4_historical_tight_fold` reuse the existing saved response
+values. Each includes `historical_import.json` with source hashes and explicitly
+unknown original timing. Their current preparation provenance is not presented
+as the original geological execution environment. Recreating those examples does
+not require rerunning the 80 historical geological cases.
