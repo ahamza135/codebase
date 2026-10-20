@@ -76,8 +76,9 @@ def validate_parameters(
     *,
     interpolation_method: str = "rbf",
     registry: Mapping[str, ParameterDefinition] = PARAMETERS,
+    require_active: bool = True,
 ) -> list[dict]:
-    """Validate ordered selections. Inactive values use design-space coordinates."""
+    """Validate selections; scientific cases may explicitly allow all-fixed inputs."""
     if not isinstance(selections, (list, tuple)) or not selections:
         raise ValueError("parameters must be a nonempty ordered list.")
     validated = []
@@ -117,7 +118,7 @@ def validate_parameters(
         else:
             value = definition.validate_value(selection["value"])
             validated.append({"name": name, "active": False, "value": value})
-    if not any(selection["active"] for selection in validated):
+    if require_active and not any(selection["active"] for selection in validated):
         raise ValueError("At least one continuous sensitivity parameter must be active.")
     return validated
 
@@ -138,7 +139,7 @@ def build_salib_problem(selections, *, interpolation_method="rbf", registry=PARA
 def resolve_parameters(selections, values, *, interpolation_method="rbf", registry=PARAMETERS) -> dict:
     """Route active and fixed values to physical settings without running a model."""
     validated = validate_parameters(
-        selections, interpolation_method=interpolation_method, registry=registry
+        selections, interpolation_method=interpolation_method, registry=registry, require_active=False
     )
     expected = {selection["name"] for selection in validated if selection["active"]}
     if not isinstance(values, Mapping) or set(values) != expected:
