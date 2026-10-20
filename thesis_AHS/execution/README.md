@@ -166,3 +166,11 @@ values. Each includes `historical_import.json` with source hashes and explicitly
 unknown original timing. Their current preparation provenance is not presented
 as the original geological execution environment. Recreating those examples does
 not require rerunning the 80 historical geological cases.
+
+## Remote execution and optional scheduling
+
+See [the HPC workflow](../../hpc/README.md) for repository-root deployment,
+environment/prepared-input preflight, read-only missing/failed-ID inspection,
+optional SLURM arrays, per-task logs and retries. Scheduler-specific behavior
+remains in shell files. Local, manual remote and array execution all call this
+same `run_single_case` implementation and scientific worker.

@@ -25,7 +25,17 @@ class MergeReport:
     failed: tuple[int, ...]
 
 
-def merge_results(experiment_directory, *, allow_incomplete=False):
+@dataclass(frozen=True)
+class ResultCollection:
+    experiment: object
+    design: list
+    records: dict
+    missing: tuple[int, ...]
+    failed: tuple[int, ...]
+
+
+def collect_results(experiment_directory):
+    """Read and validate existing results without publishing any merged files."""
     experiment = load_experiment(experiment_directory)
     design = read_design(experiment)
     by_id = {row["run"]: row for row in design}
@@ -46,6 +56,13 @@ def merge_results(experiment_directory, *, allow_incomplete=False):
         validate_result(record, experiment, by_id[run_id])
     missing = tuple(row["run"] for row in design if row["run"] not in results)
     failed = tuple(row["run"] for row in design if row["run"] in results and results[row["run"]]["status"] == "failed")
+    return ResultCollection(experiment, design, results, missing, failed)
+
+
+def merge_results(experiment_directory, *, allow_incomplete=False):
+    collected = collect_results(experiment_directory)
+    experiment, design, results = collected.experiment, collected.design, collected.records
+    missing, failed = collected.missing, collected.failed
     if (missing or failed) and not allow_incomplete:
         raise IncompleteExperimentError(missing, failed)
     rows = []
