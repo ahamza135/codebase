@@ -188,3 +188,22 @@ numeric regression on the target cluster before distributing a full study.
 
 SLURM behavior follows its official [job-array documentation](https://slurm.schedmd.com/job_array.html)
 and [sbatch documentation](https://slurm.schedmd.com/sbatch.html).
+
+## Sobol designs
+
+The same scripts and run-ID command also support a prepared Sobol experiment;
+no scheduler-specific scientific worker is added. Phase 7A provides proposed
+N=256 configurations only and does not submit or execute them. Consult the
+[Sobol scientific plan](../docs/scientific_validation/sobol_experiment_plan.md)
+before production. For three factors with second order, each scenario has
+2,048 independent run IDs. The direct task-ID mapping requires the cluster to
+permit task index 2048 (SLURM MaxArraySize must exceed the largest index).
+If necessary, submit allowed explicit ID subsets; do not renumber design rows.
+Account/partition, concurrency and array limits remain cluster-specific.
+
+Merge only after all runs succeed, then analyze using the same command as
+Morris. Analysis chooses the method from the frozen configuration, validates
+complete Saltelli/Sobol blocks and produces Sobol reports and saved-prefix
+convergence diagnostics. Successful results retain existing resume protection;
+missing/failed-ID inspection and retries are unchanged. No array task should
+write a shared runs.csv or regenerate the design.

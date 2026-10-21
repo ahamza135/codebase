@@ -17,9 +17,17 @@ class AnalysisOutput:
 
 def analyze_results(experiment_directory):
     inputs = load_analysis_inputs(experiment_directory)
-    result = analyze_morris(inputs)
-    reports = write_reports(result)
-    figures = write_sensitivity_figures(result) if inputs.experiment.configuration["output"]["summary_plots"] else []
+    if inputs.experiment.configuration["sensitivity"]["method"] == "sobol":
+        from thesis_AHS.sobol_analysis import analyze_sobol
+        from thesis_AHS.sobol_reporting import write_sobol_reports
+        from thesis_AHS.sobol_visualization import write_sobol_figures
+        result = analyze_sobol(inputs)
+        reports = write_sobol_reports(result)
+        figures = write_sobol_figures(result) if inputs.experiment.configuration["output"]["summary_plots"] else []
+    else:
+        result = analyze_morris(inputs)
+        reports = write_reports(result)
+        figures = write_sensitivity_figures(result) if inputs.experiment.configuration["output"]["summary_plots"] else []
     return AnalysisOutput(result, tuple(reports), tuple(figures))
 
 

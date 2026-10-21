@@ -1,4 +1,4 @@
-"""Morris analysis of complete saved results, without model execution."""
+"""Validated saved analysis inputs and the established Morris analysis."""
 
 from __future__ import annotations
 
@@ -143,16 +143,17 @@ def load_analysis_inputs(experiment_directory) -> AnalysisInputs:
         missing = [run_id for run_id in expected_ids if run_id not in seen]
         raise ExperimentValidationError(f"Merged table is incomplete or not in design order; missing run IDs: {missing}")
     design = pd.DataFrame(design_rows)
-    X = design[problem["names"]].to_numpy(dtype=float)
-    low, high = np.array(problem["bounds"], dtype=float).T
-    normalized = (X - low) / (high - low)
-    k = problem["num_vars"]
-    steps = np.abs(np.diff(normalized.reshape(-1, k + 1, k), axis=1))
-    changed = steps > 1e-12
-    expected_step = configuration["sensitivity"]["levels"] / (2 * (configuration["sensitivity"]["levels"] - 1))
-    if not (np.all(changed.sum(axis=2) == 1) and np.all(changed.sum(axis=1) == 1)
-            and np.allclose(steps[changed], expected_step, rtol=0, atol=1e-12)):
-        raise ExperimentValidationError("Saved rows do not form complete Morris trajectories.")
+    if configuration["sensitivity"]["method"] == "morris":
+        X = design[problem["names"]].to_numpy(dtype=float)
+        low, high = np.array(problem["bounds"], dtype=float).T
+        normalized = (X - low) / (high - low)
+        k = problem["num_vars"]
+        steps = np.abs(np.diff(normalized.reshape(-1, k + 1, k), axis=1))
+        changed = steps > 1e-12
+        expected_step = configuration["sensitivity"]["levels"] / (2 * (configuration["sensitivity"]["levels"] - 1))
+        if not (np.all(changed.sum(axis=2) == 1) and np.all(changed.sum(axis=1) == 1)
+                and np.allclose(steps[changed], expected_step, rtol=0, atol=1e-12)):
+            raise ExperimentValidationError("Saved rows do not form complete Morris trajectories.")
     return AnalysisInputs(experiment, problem, design, pd.DataFrame(validated), sha256(path.read_bytes()))
 
 

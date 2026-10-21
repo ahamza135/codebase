@@ -61,6 +61,18 @@ def _boolean(value, *, label):
         raise ValueError(f"{label} must be a boolean.")
 
 
+def expected_evaluations(configuration):
+    """Count complete design rows without importing a numerical backend."""
+    settings = configuration["sensitivity"]
+    dimensions = sum(item["active"] for item in configuration["parameters"])
+    if settings["method"] == "morris":
+        return settings["trajectories"] * (dimensions + 1)
+    if settings["method"] == "sobol":
+        block_size = 2 * dimensions + 2 if settings["calc_second_order"] else dimensions + 2
+        return settings["base_sample_size"] * block_size
+    raise ValueError(f"Unsupported sensitivity method: {settings['method']!r}")
+
+
 def validate_configuration(configuration: Mapping) -> dict:
     """Return an independent validated copy; scientific settings have no defaults."""
     _keys(configuration, {
@@ -99,23 +111,38 @@ def validate_configuration(configuration: Mapping) -> dict:
         raise ValueError(f"Declare active bounds or a fixed value for {sorted(missing_parameters)}.")
 
     sensitivity = config["sensitivity"]
-    _keys(sensitivity, {"method", "trajectories", "levels", "design_seed", "optimal_trajectories", "analysis"}, label="sensitivity")
-    _choice(sensitivity["method"], {"morris"}, label="sensitivity method")
-    _integer(sensitivity["trajectories"], label="trajectories", minimum=2)
-    _integer(sensitivity["levels"], label="levels", minimum=4)
-    if sensitivity["levels"] % 2:
-        raise ValueError("Morris levels must be even.")
+    if not isinstance(sensitivity, Mapping):
+        raise ValueError("sensitivity must be an object.")
+    _choice(sensitivity.get("method"), {"morris", "sobol"}, label="sensitivity method")
+    if sensitivity["method"] == "morris":
+        _keys(sensitivity, {"method", "trajectories", "levels", "design_seed", "optimal_trajectories", "analysis"}, label="sensitivity")
+        _integer(sensitivity["trajectories"], label="trajectories", minimum=2)
+        _integer(sensitivity["levels"], label="levels", minimum=4)
+        if sensitivity["levels"] % 2:
+            raise ValueError("Morris levels must be even.")
+        if sensitivity["optimal_trajectories"] is not None:
+            raise ValueError("Trajectory optimization is not supported in this phase; use null.")
+    else:
+        _keys(sensitivity, {"method", "base_sample_size", "calc_second_order", "scramble", "design_seed", "analysis"}, label="sensitivity")
+        _integer(sensitivity["base_sample_size"], label="base_sample_size", minimum=2)
+        size = sensitivity["base_sample_size"]
+        if size & (size - 1):
+            raise ValueError("Sobol base_sample_size must be a power of two.")
+        _boolean(sensitivity["calc_second_order"], label="calc_second_order")
+        _boolean(sensitivity["scramble"], label="scramble")
     _integer(sensitivity["design_seed"], label="design_seed", minimum=0)
-    if sensitivity["optimal_trajectories"] is not None:
-        raise ValueError("Trajectory optimization is not supported in this phase; use null.")
     analysis = sensitivity["analysis"]
-    _keys(analysis, {"seed", "num_resamples", "conf_level", "scaled"}, label="sensitivity.analysis")
+    analysis_keys = {"seed", "num_resamples", "conf_level"}
+    if sensitivity["method"] == "morris":
+        analysis_keys.add("scaled")
+    _keys(analysis, analysis_keys, label="sensitivity.analysis")
     _integer(analysis["seed"], label="analysis.seed", minimum=0)
     _integer(analysis["num_resamples"], label="num_resamples", minimum=2)
     _number(analysis["conf_level"], label="conf_level", minimum=0, inclusive=False)
     if analysis["conf_level"] >= 1:
         raise ValueError("conf_level must be less than 1.")
-    _boolean(analysis["scaled"], label="scaled")
+    if sensitivity["method"] == "morris":
+        _boolean(analysis["scaled"], label="scaled")
 
     grid = config["grid"]
     _keys(grid, {"extent", "resolution"}, label="grid")
@@ -153,7 +180,7 @@ def validate_configuration(configuration: Mapping) -> dict:
     ids = output["case_plot_run_ids"]
     if not isinstance(ids, list):
         raise ValueError("case_plot_run_ids must be a list.")
-    run_count = sensitivity["trajectories"] * (sum(item["active"] for item in config["parameters"]) + 1)
+    run_count = expected_evaluations(config)
     for run_id in ids:
         _integer(run_id, label="case plot run ID", minimum=1)
         if run_id > run_count:

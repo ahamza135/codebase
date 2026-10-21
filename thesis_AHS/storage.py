@@ -16,7 +16,7 @@ from pathlib import Path
 import platform
 import tempfile
 
-from thesis_AHS.configuration import validate_configuration
+from thesis_AHS.configuration import expected_evaluations, validate_configuration
 from thesis_AHS.parameters import build_salib_problem, resolve_parameters
 
 
@@ -139,7 +139,7 @@ def load_experiment(directory, *, verify_environment=False):
             raise ExperimentValidationError("Frozen configuration or design hash mismatch.")
         configuration = validate_configuration(read_json(directory / "configuration.json"))
         problem = build_salib_problem(configuration["parameters"])
-        count = configuration["sensitivity"]["trajectories"] * (problem["num_vars"] + 1)
+        count = expected_evaluations(configuration)
         if manifest["experiment_id"] != configuration["experiment_id"] or manifest["problem"] != problem:
             raise ExperimentValidationError("Experiment identity or parameter problem mismatch.")
         if manifest["run_ids"] != list(range(1, count + 1)):
@@ -187,6 +187,15 @@ def read_design(experiment, *, run_id=None):
         raise ExperimentValidationError(f"Design contains no row for run {run_id}.")
     if [row["run"] for row in rows] != experiment.run_ids:
         raise ExperimentValidationError("Design has duplicate, missing or reordered run IDs.")
+    settings = experiment.configuration["sensitivity"]
+    if settings["method"] == "sobol":
+        from thesis_AHS.sobol_design import validate_sobol_blocks
+        problem = build_salib_problem(experiment.configuration["parameters"])
+        try:
+            validate_sobol_blocks(problem, [[row[name] for name in problem["names"]] for row in rows],
+                                  settings["base_sample_size"], settings["calc_second_order"])
+        except ValueError as error:
+            raise ExperimentValidationError(str(error)) from error
     return rows
 
 

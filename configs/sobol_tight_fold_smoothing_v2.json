@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "experiment_id": "sobol_tight_fold_smoothing_v2",
+  "scenario": "tight_fold",
+  "interpolation": {
+    "method": "rbf",
+    "settings": {
+      "kernel": "thin_plate_spline",
+      "epsilon": null,
+      "neighbors": null
+    }
+  },
+  "sampling": {
+    "strategy": "perturbed_regular_grid",
+    "seed": 0
+  },
+  "parameters": [
+    {
+      "name": "delta",
+      "active": true,
+      "bounds": [
+        150,
+        300
+      ]
+    },
+    {
+      "name": "sampling_sigma",
+      "active": true,
+      "bounds": [
+        0,
+        0.4
+      ]
+    },
+    {
+      "name": "log10_smoothing",
+      "active": true,
+      "bounds": [
+        2,
+        3.5
+      ]
+    }
+  ],
+  "sensitivity": {
+    "method": "sobol",
+    "base_sample_size": 256,
+    "calc_second_order": true,
+    "scramble": true,
+    "design_seed": 123,
+    "analysis": {
+      "seed": 123,
+      "num_resamples": 1000,
+      "conf_level": 0.95
+    }
+  },
+  "grid": {
+    "extent": [
+      0,
+      1000,
+      0,
+      1000,
+      0,
+      1000
+    ],
+    "resolution": [
+      50,
+      50,
+      50
+    ]
+  },
+  "evaluation": {
+    "interface_tolerance": 10,
+    "primary_response": "interface_match",
+    "responses": [
+      "interface_match",
+      "lithology_match",
+      "mean_rmse",
+      "mean_mae"
+    ]
+  },
+  "execution": {
+    "mode": "local",
+    "resume": true
+  },
+  "output": {
+    "directory": "../results/pipeline/sobol_tight_fold_smoothing_v2",
+    "case_plot_run_ids": [],
+    "summary_plots": true,
+    "show_plots": false
+  }
+}

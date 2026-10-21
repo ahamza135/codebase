@@ -174,3 +174,29 @@ environment/prepared-input preflight, read-only missing/failed-ID inspection,
 optional SLURM arrays, per-task logs and retries. Scheduler-specific behavior
 remains in shell files. Local, manual remote and array execution all call this
 same `run_single_case` implementation and scientific worker.
+
+## Sobol support (Phase 7A; production execution pending)
+
+Preparation and `analyze_results` dispatch using `sensitivity.method`, either
+`morris` or `sobol`. Existing Morris JSON files and numerical outputs retain
+their schema and behavior. Sobol uses explicit `base_sample_size`,
+`calc_second_order`, `scramble`, `design_seed` and analysis
+`seed`/`num_resamples`/`conf_level`. There is no Sobol `scaled` option.
+Sampling uses SALib 1.5.1's `sample.sobol.sample`, with skip_values=0.
+
+The proposed `configs/sobol_*_smoothing_v2.json` files use N=256 with second
+order: 2,048 rows per scenario. They are not executed in Phase 7A. See the
+[scientific plan](../../docs/scientific_validation/sobol_experiment_plan.md)
+for distributions, costs, convergence rules and limitations.
+
+No run command changes are needed. The existing run ID still selects exactly
+one frozen row and writes its independent result JSON; local and HPC paths
+share that implementation. Structural hybrid checks occur during preparation
+and full design validation. Merge and analysis require complete ordered data.
+Analysis evaluates complete N=64/128/256 prefixes from the saved responses,
+without rerunning models. Sobol reports and figures have distinct filenames;
+raw indices are never given Morris-style maximum normalization.
+
+An N=512 extension needs a new frozen identity. Matching settings yield nested
+designs, but result JSONs retain their original experiment fingerprint and must
+not be copied between experiments without a separately validated import.
