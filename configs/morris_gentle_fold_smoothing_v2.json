@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "experiment_id": "morris_gentle_fold_smoothing_v2",
+  "scenario": "gentle_fold",
+  "interpolation": {
+    "method": "rbf",
+    "settings": {
+      "kernel": "thin_plate_spline",
+      "epsilon": null,
+      "neighbors": null
+    }
+  },
+  "sampling": {
+    "strategy": "perturbed_regular_grid",
+    "seed": 0
+  },
+  "parameters": [
+    {
+      "name": "log10_smoothing",
+      "active": true,
+      "bounds": [
+        2,
+        3.5
+      ]
+    },
+    {
+      "name": "delta",
+      "active": true,
+      "bounds": [
+        150,
+        300
+      ]
+    },
+    {
+      "name": "sampling_sigma",
+      "active": true,
+      "bounds": [
+        0,
+        0.4
+      ]
+    }
+  ],
+  "sensitivity": {
+    "method": "morris",
+    "trajectories": 10,
+    "levels": 4,
+    "design_seed": 123,
+    "optimal_trajectories": null,
+    "analysis": {
+      "seed": 123,
+      "num_resamples": 1000,
+      "conf_level": 0.95,
+      "scaled": false
+    }
+  },
+  "grid": {
+    "extent": [
+      0,
+      1000,
+      0,
+      1000,
+      0,
+      1000
+    ],
+    "resolution": [
+      50,
+      50,
+      50
+    ]
+  },
+  "evaluation": {
+    "interface_tolerance": 10,
+    "primary_response": "interface_match",
+    "responses": [
+      "interface_match",
+      "lithology_match",
+      "mean_rmse",
+      "mean_mae"
+    ]
+  },
+  "execution": {
+    "mode": "local",
+    "resume": true
+  },
+  "output": {
+    "directory": "../results/pipeline/morris_gentle_fold_smoothing_v2",
+    "case_plot_run_ids": [],
+    "summary_plots": true,
+    "show_plots": false
+  }
+}
