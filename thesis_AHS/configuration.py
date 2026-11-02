@@ -63,6 +63,9 @@ def _boolean(value, *, label):
 
 def expected_evaluations(configuration):
     """Count complete design rows without importing a numerical backend."""
+    if configuration.get("experiment_type") == "optimization":
+        from thesis_AHS.optimization_design import optimization_points
+        return len(optimization_points(configuration))
     settings = configuration["sensitivity"]
     dimensions = sum(item["active"] for item in configuration["parameters"])
     if settings["method"] == "morris":
@@ -75,10 +78,19 @@ def expected_evaluations(configuration):
 
 def validate_configuration(configuration: Mapping) -> dict:
     """Return an independent validated copy; scientific settings have no defaults."""
-    _keys(configuration, {
+    if (isinstance(configuration, Mapping)
+            and type(configuration.get("schema_version")) is int
+            and configuration["schema_version"] == 2):
+        from thesis_AHS.configuration_v2 import validate_configuration_v2
+        return validate_configuration_v2(configuration)
+    optimization = configuration.get("experiment_type") == "optimization"
+    required = {
         "schema_version", "experiment_id", "scenario", "interpolation", "sampling",
         "parameters", "sensitivity", "grid", "evaluation", "execution", "output",
-    }, label="configuration")
+    }
+    if optimization:
+        required = (required - {"sensitivity"}) | {"experiment_type", "optimization"}
+    _keys(configuration, required, label="configuration")
     config = deepcopy(dict(configuration))
     if type(config["schema_version"]) is not int or config["schema_version"] != 1:
         raise ValueError("Only schema_version 1 is supported.")
@@ -110,7 +122,17 @@ def validate_configuration(configuration: Mapping) -> dict:
     if missing_parameters:
         raise ValueError(f"Declare active bounds or a fixed value for {sorted(missing_parameters)}.")
 
-    sensitivity = config["sensitivity"]
+    if optimization:
+        from thesis_AHS.optimization_design import validate_optimization
+        validate_optimization(config)
+    else:
+        _validate_sensitivity(config["sensitivity"])
+
+    _validate_common_settings(config)
+    return config
+
+
+def _validate_sensitivity(sensitivity):
     if not isinstance(sensitivity, Mapping):
         raise ValueError("sensitivity must be an object.")
     _choice(sensitivity.get("method"), {"morris", "sobol"}, label="sensitivity method")
@@ -144,6 +166,8 @@ def validate_configuration(configuration: Mapping) -> dict:
     if sensitivity["method"] == "morris":
         _boolean(analysis["scaled"], label="scaled")
 
+
+def _validate_common_settings(config):
     grid = config["grid"]
     _keys(grid, {"extent", "resolution"}, label="grid")
     if not isinstance(grid["extent"], (list, tuple)) or len(grid["extent"]) != 6:

@@ -16,6 +16,8 @@ from thesis_AHS.storage import (
 def prepare_experiment(configuration_path, experiment_directory=None):
     configuration_path = Path(configuration_path).resolve()
     configuration = load_configuration(configuration_path)
+    if configuration["schema_version"] == 2:
+        raise ValueError("Schema-v2 Phase A definitions are sampling-only; production model preparation is not enabled.")
     problem, rows = generate_design(configuration)
     configuration_content = json_bytes(configuration)
     design_content = csv_bytes(rows)
