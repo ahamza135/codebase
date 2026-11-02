@@ -12,6 +12,8 @@ No mutation of the passed `group` is performed.
 from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple, TypeAlias
+from itertools import combinations_with_replacement
+from math import comb
 
 import numpy as np
 import numpy.typing as npt
@@ -24,6 +26,44 @@ from scipy.interpolate import RBFInterpolator
 # -----------------------------------------------------------------------------
 FloatArray: TypeAlias = npt.NDArray[np.floating]
 ScalarFieldAndValues: TypeAlias = Tuple[np.ndarray, Dict[str, float]]
+
+
+def _metric_coordinates(points, a_z):
+    if not np.isfinite(a_z) or a_z <= 0:
+        raise ValueError("RBF a_z must be finite and positive.")
+    if a_z == 1.0:
+        return points  # Preserve the historical isotropic arithmetic exactly.
+    transformed = np.array(points, dtype=float, copy=True)
+    transformed[:, 2] *= a_z
+    if not np.all(np.isfinite(transformed)):
+        raise ValueError("RBF transformed coordinates are not finite.")
+    return transformed
+
+
+def _validate_polynomial_support(coords, degree, kernel, neighbors):
+    if degree is not None and (isinstance(degree, (bool, np.bool_)) or not isinstance(degree, (int, np.integer)) or degree < -1):
+        raise ValueError("RBF degree must be an integer >= -1 or None.")
+    if kernel == "thin_plate_spline" and degree is not None and degree < 1:
+        raise ValueError("thin_plate_spline requires polynomial degree >= 1.")
+    minimum = {"thin_plate_spline": 1, "cubic": 1, "quintic": 2}.get(kernel, 0)
+    effective = minimum if degree is None else degree
+    if effective < 0:
+        return
+    n_terms = comb(effective+coords.shape[1], coords.shape[1])
+    available = len(coords) if neighbors is None else min(neighbors, len(coords))
+    if available < n_terms:
+        raise ValueError(f"RBF degree {effective} needs at least {n_terms} observations per fit; available {available}.")
+    # Match SciPy's centering/scaling for a meaningful polynomial rank check.
+    lo, hi = np.min(coords, axis=0), np.max(coords, axis=0)
+    scale = (hi-lo)/2
+    scale[scale == 0] = 1
+    normalized = (coords-(hi+lo)/2)/scale
+    columns = [np.ones(len(coords))]
+    for order in range(1, effective+1):
+        for indices in combinations_with_replacement(range(coords.shape[1]), order):
+            columns.append(np.prod(normalized[:, indices], axis=1))
+    if np.linalg.matrix_rank(np.column_stack(columns)) < n_terms:
+        raise ValueError(f"RBF degree {effective} polynomial matrix is rank deficient for these observation coordinates.")
 
 
 def interpolate_group_radial_basis_function(
@@ -135,6 +175,14 @@ def interpolate_group_radial_basis_function(
 
     # 4) parameters (expected: your RBFParams-like object)
     params = group.get_interpolation_params()
+    degree = getattr(params, "degree", None)
+    a_z = getattr(params, "a_z", 1.0)
+    coords = _metric_coordinates(coords, a_z)
+    # Preserve the legacy unspecified/isotropic path, including SciPy's own
+    # validation. New explicit settings receive the stronger preflight here.
+    if degree is not None or a_z != 1.0:
+        _validate_polynomial_support(coords, degree, params.kernel, params.neighbors)
+    degree_kwargs = {} if degree is None else {"degree": degree}
 
     # 5) fit RBF
     rbfi = RBFInterpolator(
@@ -144,6 +192,7 @@ def interpolate_group_radial_basis_function(
         smoothing=params.smoothing,
         epsilon=params.epsilon,
         neighbors=params.neighbors,  # None => all points
+        **degree_kwargs,
     )
 
     # 6) evaluate on grid
@@ -154,7 +203,7 @@ def interpolate_group_radial_basis_function(
         gx, gy, gz = np.meshgrid(grid.gridx, grid.gridy, grid.gridz, indexing="ij")
         grid_points = np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
 
-    scalar_flat: FloatArray = rbfi(grid_points)
+    scalar_flat: FloatArray = rbfi(_metric_coordinates(grid_points, a_z))
     scalar_field = scalar_flat.reshape(tuple(grid.resolution)).T  # (nx, ny, nz)
 
     return scalar_field, scalar_values_by_element

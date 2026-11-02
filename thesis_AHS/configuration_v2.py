@@ -23,19 +23,22 @@ def exact_keys(value, keys, label):
 
 
 def validate_configuration_v2(configuration):
-    geometry_mode = isinstance(configuration, Mapping) and configuration.get("purpose") == "geometry_validation"
+    interpolation_mode = isinstance(configuration, Mapping) and configuration.get("purpose") == "interpolation_validation"
+    geometry_mode = isinstance(configuration, Mapping) and configuration.get("purpose") in ("geometry_validation", "interpolation_validation")
     required = {
         "schema_version", "purpose", "experiment_id", "conditions", "sampling",
         "replication", "factors", "fixed",
     }
     if geometry_mode:
         required.add("geometry")
+    if interpolation_mode:
+        required.add("interpolation")
     exact_keys(configuration, required, "schema-v2 configuration")
     config = deepcopy(dict(configuration))
     if type(config["schema_version"]) is not int or config["schema_version"] != 2:
         raise ValueError("schema_version must be integer 2.")
-    if not isinstance(config["purpose"], str) or config["purpose"] not in {"sampling_validation", "geometry_validation"}:
-        raise ValueError("Only sampling_validation and geometry_validation purposes are supported.")
+    if not isinstance(config["purpose"], str) or config["purpose"] not in {"sampling_validation", "geometry_validation", "interpolation_validation"}:
+        raise ValueError("Only sampling_validation, geometry_validation and interpolation_validation purposes are supported.")
     if not isinstance(config["experiment_id"], str) or not config["experiment_id"].strip():
         raise ValueError("experiment_id must be nonempty.")
     if geometry_mode:
@@ -70,6 +73,9 @@ def validate_configuration_v2(configuration):
         raise ValueError("fixed must be an object.")
     names = set(problem["names"])
     expected_parameters = set(SAMPLING_PARAMETERS) | (set(GEOMETRY_PARAMETERS) if geometry_mode else set())
+    if interpolation_mode:
+        from thesis_AHS.interpolation_v2 import validate_factor_space
+        expected_parameters |= set(validate_factor_space(config["interpolation"], config["factors"], fixed))
     if names & set(fixed) or names | set(fixed) != expected_parameters:
         raise ValueError("Each sampling/geometry input must occur exactly once, as a factor or fixed value.")
     for name, value in fixed.items():
@@ -116,4 +122,7 @@ def resolve_sampling_configuration(configuration, design_values=None):
             },
             "domain_validation": geometry.domain_diagnostics(),
         }
+    if "interpolation" in config:
+        from thesis_AHS.interpolation_v2 import resolve_definition
+        resolved["interpolation"] = resolve_definition(config["interpolation"], physical)
     return resolved

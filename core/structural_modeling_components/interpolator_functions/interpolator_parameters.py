@@ -5,7 +5,7 @@ from typing import Dict, FrozenSet, List, Optional, Tuple, Union, Literal
 
 import numpy as np
 import numpy.typing as npt
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 # -----------------------------------------------------------------------------
 # Type aliases (readability only)
@@ -82,6 +82,9 @@ class OKParams(BaseModel):
     anisotropy_scaling_z: float = Field(
         1.0, description="Scaling factor for the z-axis in 3D kriging."
     )
+    anisotropy_angle_x: float = Field(0.0, allow_inf_nan=False, description="PyKrige coordinate-system rotation about X, CCW degrees; first rotation.")
+    anisotropy_angle_y: float = Field(0.0, allow_inf_nan=False, description="PyKrige coordinate-system rotation about Y, CCW degrees; second rotation.")
+    anisotropy_angle_z: float = Field(0.0, allow_inf_nan=False, description="PyKrige coordinate-system rotation about Z, CCW degrees; third rotation.")
     neighbors: Optional[int] = Field(
         None,
         description="Number of nearest neighbors to use in kriging. If None, uses all points.",
@@ -177,6 +180,14 @@ class RBFParams(BaseModel):
         None,
         description="Number of nearest neighbors to use. If None, all points are used.",
     )
+    degree: Optional[int] = Field(None, ge=-1, strict=True, description="SciPy polynomial degree; None retains its kernel-dependent default.")
+    a_z: float = Field(1.0, gt=0, allow_inf_nan=False, description="Internal RBF coordinate metric: (x,y,z) -> (x,y,a_z*z).")
+
+    @model_validator(mode="after")
+    def validate_tps_degree(self):
+        if self.kernel == "thin_plate_spline" and self.degree is not None and self.degree < 1:
+            raise ValueError("thin_plate_spline requires polynomial degree >= 1 (or None for SciPy's default).")
+        return self
 
 
 def default_rbf_params(ctx: InterpolationContext) -> RBFParams:

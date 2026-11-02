@@ -160,6 +160,9 @@ def interpolate_group_ordinary_kriging(
         variogram_parameters=[params.sill, params.range, params.nugget],
         anisotropy_scaling_y=params.anisotropy_scaling_y,
         anisotropy_scaling_z=params.anisotropy_scaling_z,
+        anisotropy_angle_x=getattr(params, "anisotropy_angle_x", 0.0),
+        anisotropy_angle_y=getattr(params, "anisotropy_angle_y", 0.0),
+        anisotropy_angle_z=getattr(params, "anisotropy_angle_z", 0.0),
     )
 
     # PyKrige uses a slower looping backend when requesting a moving neighborhood.

@@ -157,6 +157,9 @@ def interpolate_group_universal_kriging(
         variogram_parameters=[params.sill, params.range, params.nugget],
         anisotropy_scaling_y=params.anisotropy_scaling_y,
         anisotropy_scaling_z=params.anisotropy_scaling_z,
+        anisotropy_angle_x=getattr(params, "anisotropy_angle_x", 0.0),
+        anisotropy_angle_y=getattr(params, "anisotropy_angle_y", 0.0),
+        anisotropy_angle_z=getattr(params, "anisotropy_angle_z", 0.0),
         drift_terms=drift_terms,
     )
     if specified_drift_arrays is not None:

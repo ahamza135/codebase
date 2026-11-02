@@ -20,8 +20,20 @@ class Parameter:
     maximum: float | None = None
     positive: bool = False
     maximum_inclusive: bool = True
+    methods: tuple = ()
+    transform: str = "identity"
+    usage: str = "sa_factor"
+    default_behavior: str = "Explicit active bounds or fixed value required."
+    interpretation: str = ""
+    nullable: bool = False
 
     def validate(self, value):
+        if value is None and self.nullable:
+            return value
+        if self.kind == "string_list":
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise ValueError(f"{self.name} must be a list of strings.")
+            return value
         if self.kind == "condition":
             if not isinstance(value, str) or not value:
                 raise ValueError(f"{self.name} must be a nonempty condition string.")
@@ -50,6 +62,22 @@ REGISTRY = MappingProxyType({p.name: p for p in (
     Parameter("tilt_x", "continuous", "geometry", "Z / X model unit"),
     Parameter("tilt_y", "continuous", "geometry", "Z / Y model unit"),
     Parameter("stack_thickness", "continuous", "geometry", "vertical model units", positive=True),
+    Parameter("log10_smoothing", "continuous", "interpolation", "log10 of physical smoothing", methods=("rbf",), transform="power10", interpretation="TPS regularization in the transformed coordinate metric; bounds require revalidation."),
+    Parameter("a_z", "continuous", "interpolation", "positive coordinate-scale ratio", positive=True, methods=("rbf",), interpretation="Internal metric T(x,y,z)=(x,y,a_z*z); isotropic reference 1."),
+    Parameter("degree", "integer", "interpolation", "polynomial degree", minimum=1, methods=("rbf",), usage="experimental_condition", nullable=True, default_behavior="None retains SciPy's kernel-dependent default; TPS effective degree 1."),
+    Parameter("kernel", "condition", "interpolation", "kernel category", methods=("rbf",), usage="experimental_condition", default_behavior="Explicit thin_plate_spline condition in Phase C."),
+    Parameter("epsilon", "continuous", "interpolation", "kernel shape scale", methods=("rbf",), usage="fixed_setting", nullable=True, default_behavior="Fixed to None for schema-v2 TPS."),
+    Parameter("neighbors", "integer", "interpolation", "observation count", minimum=1, methods=("rbf", "ordinary_kriging", "universal_kriging"), usage="fixed_setting", nullable=True, default_behavior="Fixed to None for Phase C global interpolation."),
+    Parameter("range", "continuous", "interpolation", "distance in PyKrige adjusted coordinate frame", positive=True, methods=("ordinary_kriging", "universal_kriging"), interpretation="Model-dependent variogram range."),
+    Parameter("sill", "continuous", "interpolation", "structural scalar units squared", positive=True, methods=("ordinary_kriging", "universal_kriging"), interpretation="Full sill, not partial sill; candidate for later exclusion/reparameterization."),
+    Parameter("nugget", "continuous", "interpolation", "structural scalar units squared", minimum=0, methods=("ordinary_kriging", "universal_kriging"), interpretation="Variogram nugget, constrained <= full sill; distinct from observation Z error."),
+    Parameter("anisotropy_scaling_y", "continuous", "interpolation", "positive relative scale", positive=True, methods=("ordinary_kriging", "universal_kriging"), interpretation="PyKrige Y stretching after rotation; X scale is implicit 1."),
+    Parameter("anisotropy_scaling_z", "continuous", "interpolation", "positive relative scale", positive=True, methods=("ordinary_kriging", "universal_kriging"), interpretation="PyKrige Z stretching after rotation; X scale is implicit 1."),
+    Parameter("anisotropy_angle_x", "continuous", "interpolation", "CCW coordinate-system degrees", methods=("ordinary_kriging", "universal_kriging"), interpretation="PyKrige first rotation, about X."),
+    Parameter("anisotropy_angle_y", "continuous", "interpolation", "CCW coordinate-system degrees", methods=("ordinary_kriging", "universal_kriging"), interpretation="PyKrige second rotation, about Y."),
+    Parameter("anisotropy_angle_z", "continuous", "interpolation", "CCW coordinate-system degrees", methods=("ordinary_kriging", "universal_kriging"), interpretation="PyKrige third rotation, about Z."),
+    Parameter("variogram_model", "condition", "interpolation", "variogram category", methods=("ordinary_kriging", "universal_kriging"), usage="experimental_condition", default_behavior="Explicit gaussian, spherical or exponential condition."),
+    Parameter("drift_terms", "string_list", "interpolation", "drift categories", methods=("universal_kriging",), usage="experimental_condition", default_behavior="Explicit [] or ['regional_linear']; legacy WBGeo UK default unchanged."),
     Parameter("scenario", "condition", "fixed", "category"),
     Parameter("generator", "condition", "fixed", "algorithm version"),
     Parameter("candidate_count", "integer", "fixed", "candidates per site", minimum=2),
@@ -64,8 +92,10 @@ def validate_factor(factor):
     if not isinstance(factor, dict) or set(factor) != {"name", "bounds"}:
         raise ValueError("Each scalar factor requires exactly name and bounds.")
     name = factor["name"]
-    if not isinstance(name, str) or name not in REGISTRY or REGISTRY[name].role not in {"sampling", "geometry"}:
-        raise ValueError(f"{name!r} is not an eligible scalar sampling/geometry factor.")
+    if (not isinstance(name, str) or name not in REGISTRY
+            or REGISTRY[name].role not in {"sampling", "geometry", "interpolation"}
+            or REGISTRY[name].usage != "sa_factor"):
+        raise ValueError(f"{name!r} is not an eligible scalar factor.")
     bounds = factor["bounds"]
     if not isinstance(bounds, (list, tuple)) or len(bounds) != 2:
         raise ValueError(f"{name} bounds must contain two values.")
