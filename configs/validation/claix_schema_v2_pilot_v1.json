@@ -1,0 +1,38 @@
+{
+  "format": "claix_schema_v2_technical_pilot_v1",
+  "scientific_revision": "82af1b7f898b2409eb8ee53eebdaf80e8f404804",
+  "pilot_id": "schema_v2_technical_pilot_v1",
+  "grid_resolution": [50, 50, 50],
+  "interface_tolerance": 10.0,
+  "replication": {"master_seed": 0, "replicate_id": 0},
+  "sampling": {"generator": "fixed_count_sequential_v1", "domain": [0, 1000, 0, 1000], "candidate_count": 64},
+  "geometry": {"family": "configurable_sinusoidal_fold", "settings": {"base_elevation": 400.0, "origin": [0.0, 0.0]}, "domain": [0, 1000, 0, 1000, 0, 1000]},
+  "geometry_profiles": {
+    "G1": {"wavelength": 1000.0, "fold_steepness": 0.5, "fold_axis_azimuth": 0.0, "tilt_x": 0.0, "tilt_y": 0.0, "stack_thickness": 200.0},
+    "G2": {"wavelength": 700.0, "fold_steepness": 0.8, "fold_axis_azimuth": 45.0, "tilt_x": 0.02, "tilt_y": -0.01, "stack_thickness": 160.0}
+  },
+  "sampling_fixed": {"arrangement_beta": 0.0, "coverage": 1.0},
+  "rbf_fixed": {"log10_smoothing": 3.0},
+  "kriging_fixed": {"range": 1000.0, "sill": 1.0, "nugget": 0.05},
+  "kriging_profiles": {
+    "isotropic": {"anisotropy_scaling_y": 1.0, "anisotropy_scaling_z": 1.0, "anisotropy_angle_x": 0.0, "anisotropy_angle_y": 0.0, "anisotropy_angle_z": 0.0},
+    "anisotropic": {"anisotropy_scaling_y": 0.8, "anisotropy_scaling_z": 1.4, "anisotropy_angle_x": 10.0, "anisotropy_angle_y": 20.0, "anisotropy_angle_z": 30.0}
+  },
+  "cases": [
+    {"run_id": 1, "method": "rbf", "n_locations": 12, "geometry": "G1", "completeness": 1.0, "noise_z_std": 0.0, "a_z": 1.0, "degree": null},
+    {"run_id": 2, "method": "rbf", "n_locations": 49, "geometry": "G1", "completeness": 1.0, "noise_z_std": 0.0, "a_z": 1.0, "degree": null},
+    {"run_id": 3, "method": "rbf", "n_locations": 49, "geometry": "G2", "completeness": 0.6, "noise_z_std": 2.0, "a_z": 2.0, "degree": 1},
+    {"run_id": 4, "method": "rbf", "n_locations": 12, "geometry": "G2", "completeness": 1.0, "noise_z_std": 0.0, "a_z": 0.5, "degree": 2},
+    {"run_id": 5, "method": "rbf", "n_locations": 12, "geometry": "G1", "completeness": 1.0, "noise_z_std": 0.0, "a_z": 1.0, "degree": null, "repeat_of": 1},
+    {"run_id": 6, "method": "ordinary_kriging", "n_locations": 12, "geometry": "G1", "completeness": 1.0, "noise_z_std": 0.0, "kriging_profile": "isotropic"},
+    {"run_id": 7, "method": "ordinary_kriging", "n_locations": 49, "geometry": "G1", "completeness": 1.0, "noise_z_std": 0.0, "kriging_profile": "isotropic"},
+    {"run_id": 8, "method": "ordinary_kriging", "n_locations": 49, "geometry": "G2", "completeness": 0.6, "noise_z_std": 2.0, "kriging_profile": "anisotropic"},
+    {"run_id": 9, "method": "ordinary_kriging", "n_locations": 12, "geometry": "G2", "completeness": 1.0, "noise_z_std": 0.0, "kriging_profile": "anisotropic"},
+    {"run_id": 10, "method": "ordinary_kriging", "n_locations": 12, "geometry": "G1", "completeness": 1.0, "noise_z_std": 0.0, "kriging_profile": "isotropic", "repeat_of": 6},
+    {"run_id": 11, "method": "universal_kriging", "n_locations": 12, "geometry": "G1", "completeness": 1.0, "noise_z_std": 0.0, "kriging_profile": "isotropic"},
+    {"run_id": 12, "method": "universal_kriging", "n_locations": 49, "geometry": "G1", "completeness": 1.0, "noise_z_std": 0.0, "kriging_profile": "isotropic"},
+    {"run_id": 13, "method": "universal_kriging", "n_locations": 49, "geometry": "G2", "completeness": 0.6, "noise_z_std": 2.0, "kriging_profile": "anisotropic"},
+    {"run_id": 14, "method": "universal_kriging", "n_locations": 12, "geometry": "G2", "completeness": 1.0, "noise_z_std": 0.0, "kriging_profile": "anisotropic"},
+    {"run_id": 15, "method": "universal_kriging", "n_locations": 12, "geometry": "G1", "completeness": 1.0, "noise_z_std": 0.0, "kriging_profile": "isotropic", "repeat_of": 11}
+  ]
+}
