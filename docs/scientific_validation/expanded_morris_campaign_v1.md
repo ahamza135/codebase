@@ -272,7 +272,7 @@ The reviewed `expanded_morris_v1/frozen_campaign_verified` and earlier
 `frozen_campaign` remain byte-for-byte intact. Recalibration and the subsequent
 source commit require new native preparations under
 `morris_calibration_submission_v1/`; the committed preparation is
-`frozen_committed`. Scientific inputs, design coordinates, factor order and the
+`frozen_submission_verified`. Scientific inputs, design coordinates, factor order and the
 geometry certificate must match the reviewed freeze exactly. Only provenance,
 timestamps and calibrated workload metadata change. Linux similarly requires a
 fresh native preparation from the committed revision, never edited hash files.

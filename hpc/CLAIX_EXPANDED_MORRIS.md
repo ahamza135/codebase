@@ -70,6 +70,18 @@ state="$HOME/thesis_hpc/runs/expanded_morris_v1/$attempt"
 python -B -m thesis_AHS.execution.prepare_morris_campaign prepare \
   --config configs/morris_expanded_schema_v2_v1.json --campaign "$campaign"
 python -B -m thesis_AHS.execution.prepare_morris_campaign dry-run --campaign "$campaign"
+# Native provenance may differ; reviewed scientific design coordinates must not.
+python - "$campaign/campaign_manifest.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert len(m["experiments"]) == 24 and m["total_runs"] == 8520
+assert m["production_authorized"] is False
+assert {e["design_sha256"] for e in m["experiments"]} == {
+    "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+    "8ac942edd65f3e51107c85c68c0e4333ef0b46c8605e90e1dacb3b694a24fe43",
+}
+print("Reviewed design hashes/counts verified; production remains unauthorized")
+PY
 python -B -m hpc.claix_campaign init --campaign "$campaign" --state "$state"
 python -B -m hpc.claix_campaign preflight --campaign "$campaign" --state "$state"
 
@@ -173,6 +185,12 @@ submission. Reconcile using its unique job name and terminal accounting rather
 than guessing submission failed. A previously allocated task without a result
 is not selected again until its allocation is audited. The durable controller
 lock also prevents two controller invocations from submitting concurrently.
+This also applies to a retry killed before the worker starts: an older failed
+JSON does not count as evidence for that new allocation. Each accepted
+allocation must acquire its own finished attempt journal. If a finished journal
+exists but its latest-result publication and lock are both missing, recovery
+refuses to manufacture a failure; inspect/restore the recorded publication
+explicitly instead of rerunning a potentially completed case.
 
 For later incident inspection, these commands default to read-only and submit
 nothing:

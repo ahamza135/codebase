@@ -57,6 +57,21 @@ def previous_allocations(state):
     return mapping
 
 
+def logical_job_id(record):
+    slurm=record.get("slurm",{})
+    parent,task=slurm.get("SLURM_ARRAY_JOB_ID"),slurm.get("SLURM_ARRAY_TASK_ID")
+    return f"{parent}_{task}" if parent and task else slurm.get("SLURM_JOB_ID")
+
+
+def unjournaled_allocations(state,experiment_id,run_id,jobs,binding,resolved,counts):
+    """An older failed result cannot stand in for a later allocated retry."""
+    accounted=set()
+    for p in (Path(state)/"attempts"/experiment_id/f"run_{run_id:04d}").glob("*.finished.json"):
+        record=execution.validate_result(read_json(p),binding,experiment_id,run_id,resolved,counts)
+        accounted.add(logical_job_id(record))
+    return [job for job in jobs if job not in accounted]
+
+
 def tasks(directory,manifest):
     for e in manifest["experiments"]:
         if e["directory"]!="experiments/"+e["experiment_id"]:raise ValueError("Unexpected frozen child path.")
@@ -90,6 +105,11 @@ def preview(directory,state,queue,*,chunk_size=20,max_running=10,submit_limit=10
             r=execution.validate_result(read_json(path),binding,task["experiment_id"],task["run_id"],resolved,counts)
             if r["status"]=="success":completed+=1;continue
             failed+=1
+            pending=unjournaled_allocations(state,task["experiment_id"],task["run_id"],
+                allocated.get((task["experiment_id"],task["run_id"]),[]),binding,resolved,counts)
+            if pending:
+                unpublished.append({"experiment_id":task["experiment_id"],"run_id":task["run_id"],"slurm_jobs":pending})
+                continue
             if not retry_failed:continue
         elif (task["experiment_id"],task["run_id"]) in allocated:
             unpublished.append({"experiment_id":task["experiment_id"],"run_id":task["run_id"],
@@ -189,19 +209,23 @@ def recover_run(directory,state,experiment_id,run_id,*,execute=False,queue_provi
     lock=read_json(lock_path) if lock_path.exists() else None
     if lock is None:
         jobs=previous_allocations(state).get((experiment_id,run_id),[])
-        if len(jobs)!=1 or path.exists():raise ValueError("No unique unpublished allocation to recover.")
-        job=jobs[0]; rows=terminal_accounting(job,queue_provider())
+        previous=execution.validate_result(read_json(path),binding,experiment_id,run_id,resolved,counts) if path.exists() else None
+        if previous and previous["status"]=="success":raise ValueError("Successful result is immutable.")
+        pending=unjournaled_allocations(state,experiment_id,run_id,jobs,binding,resolved,counts)
+        if len(pending)!=1:raise ValueError("No unique unjournaled allocation to recover; inspect existing attempt journals.")
+        job=pending[0]; rows=terminal_accounting(job,queue_provider())
         result={"recoverable":True,"job_id":job,"accounting":rows,"performed":False,"worker_start_unavailable":True}
         if not execute:return result
         synthetic={"attempt_id":uuid.uuid4().hex,"experiment_id":experiment_id,"run_id":run_id,
                    "binding_sha256":binding["identity_sha256"],"pid":os.getpid(),"hostname":execution.socket.gethostname(),
                    "created_at":utc_now(),"slurm":{"SLURM_JOB_ID":job},"origin":"terminal allocation without a worker result"}
         with execution.exclusive_lock(lock_path,synthetic):
-            if path.exists():raise ValueError("Result appeared during recovery; inspect it first.")
+            if (read_json(path) if path.exists() else None)!=previous:raise ValueError("Result changed during recovery; inspect it first.")
             attempt=Path(state)/"attempts"/experiment_id/f"run_{run_id:04d}"/synthetic["attempt_id"]
             atomic_write(attempt.with_suffix(".started.json"),json_bytes(synthetic))
             failed=scheduler_failure(binding,experiment_id,run_id,resolved,counts,synthetic,rows)
-            atomic_write(attempt.with_suffix(".finished.json"),json_bytes(failed));atomic_write(path,json_bytes(failed))
+            failed["previous_attempt_id"]=previous["attempt_id"] if previous else None
+            atomic_write(attempt.with_suffix(".finished.json"),json_bytes(failed));atomic_write(path,json_bytes(failed),replace=previous is not None)
             result["performed"]=True
             atomic_write(Path(state)/"recovery"/f"{uuid.uuid4().hex}.json",json_bytes(result))
         return result

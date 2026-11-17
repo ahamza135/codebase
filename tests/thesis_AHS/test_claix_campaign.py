@@ -240,3 +240,33 @@ def test_submission_requires_real_queue_and_separate_authorization(frozen,state,
     with pytest.raises(SystemExit):slurm.main(["submit-next","--campaign",str(frozen),"--state",str(state),"--execute","--empty-queue-for-local-preview"])
     (state/"authorization.json").unlink()
     with pytest.raises(ValueError):slurm.submit_next(frozen,state,execute=True,queue_provider=lambda:[])
+
+
+def test_allocated_retry_killed_before_start_cannot_hide_behind_old_failure(frozen,state,monkeypatch):
+    exp=first(frozen)
+    def fail(*a):raise RuntimeError("first failure")
+    monkeypatch.setattr(execution,"evaluate",fail)
+    original=execution.run_case(frozen,state,exp,1)
+    monkeypatch.setattr(slurm,"command",lambda args:"71\n")
+    slurm.submit_next(frozen,state,execute=True,queue_provider=lambda:[],chunk_size=1,retry_failed=True)
+    plan=slurm.preview(frozen,state,[],retry_failed=True)
+    assert plan["selected"][0]["run_id"]==2
+    assert plan["unpublished_allocated_runs"][0]["slurm_jobs"]==["71_1"]
+    monkeypatch.setattr(slurm,"command",lambda args:"71_1|OUT_OF_MEMORY|0:9|00:00:01||1\n")
+    slurm.recover_run(frozen,state,exp,1,execute=True,queue_provider=lambda:[])
+    latest=read_json(execution.result_path(state,exp,1))
+    assert latest["previous_attempt_id"]==original["attempt_id"]
+    assert latest["slurm"]["SLURM_JOB_ID"]=="71_1"
+    assert len(list((state/"attempts"/exp/"run_0001").glob("*.finished.json")))==2
+    assert slurm.preview(frozen,state,[],retry_failed=True)["selected"][0]["run_id"]==1
+
+
+def test_completed_journal_cannot_be_recovered_as_a_failed_missing_result(frozen,state,monkeypatch):
+    monkeypatch.setattr(slurm,"command",lambda args:"71\n")
+    slurm.submit_next(frozen,state,execute=True,queue_provider=lambda:[],chunk_size=1)
+    for k,v in {"SLURM_ARRAY_JOB_ID":"71","SLURM_ARRAY_TASK_ID":"1","SLURM_JOB_ID":"7101",
+                "SLURM_CPUS_PER_TASK":"1","SLURM_MEM_PER_CPU":"900"}.items():monkeypatch.setenv(k,v)
+    exp=first(frozen);execution.run_case(frozen,state,exp,1)
+    execution.result_path(state,exp,1).unlink()  # Simulated missing publication in a test directory only.
+    with pytest.raises(ValueError,match="attempt journals"):slurm.recover_run(frozen,state,exp,1,execute=True,queue_provider=lambda:[])
+    assert slurm.preview(frozen,state,[],retry_failed=True)["selected"][0]["run_id"]==2
