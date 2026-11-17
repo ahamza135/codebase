@@ -23,6 +23,9 @@ def exact_keys(value, keys, label):
 
 
 def validate_configuration_v2(configuration):
+    if isinstance(configuration, Mapping) and configuration.get("purpose") == "expanded_morris_design":
+        from thesis_AHS.morris_campaign import validate_experiment
+        return validate_experiment(configuration)
     interpolation_mode = isinstance(configuration, Mapping) and configuration.get("purpose") == "interpolation_validation"
     geometry_mode = isinstance(configuration, Mapping) and configuration.get("purpose") in ("geometry_validation", "interpolation_validation")
     required = {
@@ -94,6 +97,14 @@ def validate_configuration_v2(configuration):
 
 def resolve_sampling_configuration(configuration, design_values=None):
     """Retain design coordinates separately from physical integer/real values."""
+    if isinstance(configuration, Mapping) and configuration.get("purpose") == "expanded_morris_design":
+        from thesis_AHS.morris_campaign import resolved_case, validate_experiment
+        config = validate_experiment(configuration)
+        case, transformed = resolved_case(config, design_values)
+        resolved = resolve_sampling_configuration(case)
+        resolved["design_values"] = transformed["design_values"]
+        resolved["input_values"] = transformed["input_values"]
+        return resolved
     config = validate_configuration_v2(configuration)
     if design_values is not None and not isinstance(design_values, Mapping):
         raise ValueError("Design values must be an object keyed by scalar factor name.")

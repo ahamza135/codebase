@@ -1,0 +1,80 @@
+{
+  "format": "expanded_morris_campaign_v1",
+  "campaign_id": "expanded_morris_schema_v2_v1",
+  "validated_scientific_revision": "82af1b7f898b2409eb8ee53eebdaf80e8f404804",
+  "pilot_acceptance": {
+    "basis": "User-confirmed formal CLAIX technical pilot pass, 2026-11-17",
+    "successful_cases": 15,
+    "technical_ready_for_expanded_morris_design": true,
+    "production_authorized": false,
+    "kriging_memory_mib": 2048
+  },
+  "sampling": {
+    "generator": "fixed_count_sequential_v1",
+    "domain": [0, 1000, 0, 1000],
+    "candidate_count": 64
+  },
+  "geometry": {
+    "family": "configurable_sinusoidal_fold",
+    "settings": {"base_elevation": 400.0, "origin": [0.0, 0.0]},
+    "domain": [0, 1000, 0, 1000, 0, 1000]
+  },
+  "common_factors": [
+    {"name": "n_locations", "bounds": [12, 49]},
+    {"name": "arrangement_beta", "bounds": [-8.0, 8.0]},
+    {"name": "coverage", "bounds": [0.60, 1.00]},
+    {"name": "completeness", "bounds": [0.60, 1.00]},
+    {"name": "noise_z_std", "bounds": [0.0, 5.0]},
+    {"name": "wavelength", "bounds": [600.0, 1200.0]},
+    {"name": "fold_steepness", "bounds": [0.30, 1.20]},
+    {"name": "fold_axis_azimuth", "bounds": [0.0, 150.0]},
+    {"name": "tilt_x", "bounds": [-0.05, 0.05]},
+    {"name": "tilt_y", "bounds": [-0.05, 0.05]},
+    {"name": "stack_thickness", "bounds": [120.0, 250.0]}
+  ],
+  "method_factors": {
+    "rbf": [
+      {"name": "log10_smoothing", "bounds": [2.0, 4.0]},
+      {"name": "log2_a_z", "bounds": [-1.0, 1.0]}
+    ],
+    "kriging": [
+      {"name": "range", "bounds": [300.0, 1200.0]},
+      {"name": "nugget_fraction", "bounds": [0.0, 0.20]},
+      {"name": "log2_anisotropy_scaling_y", "bounds": [-1.0, 1.0]},
+      {"name": "log2_anisotropy_scaling_z", "bounds": [-1.0, 1.0]},
+      {"name": "anisotropy_angle_x", "bounds": [-30.0, 30.0]},
+      {"name": "anisotropy_angle_y", "bounds": [-30.0, 30.0]},
+      {"name": "anisotropy_angle_z", "bounds": [-90.0, 90.0]}
+    ]
+  },
+  "conditions": [
+    {"id": "rbf_tps_degree1", "method": "rbf", "conditions": {"kernel": "thin_plate_spline", "degree": 1}, "settings": {"epsilon": null, "neighbors": null}},
+    {"id": "rbf_tps_degree2", "method": "rbf", "conditions": {"kernel": "thin_plate_spline", "degree": 2}, "settings": {"epsilon": null, "neighbors": null}},
+    {"id": "ok_gaussian", "method": "ordinary_kriging", "conditions": {"variogram_model": "gaussian"}, "settings": {"neighbors": null}},
+    {"id": "ok_spherical", "method": "ordinary_kriging", "conditions": {"variogram_model": "spherical"}, "settings": {"neighbors": null}},
+    {"id": "ok_exponential", "method": "ordinary_kriging", "conditions": {"variogram_model": "exponential"}, "settings": {"neighbors": null}},
+    {"id": "uk_gaussian", "method": "universal_kriging", "conditions": {"variogram_model": "gaussian", "drift_terms": ["regional_linear"]}, "settings": {"neighbors": null}},
+    {"id": "uk_spherical", "method": "universal_kriging", "conditions": {"variogram_model": "spherical", "drift_terms": ["regional_linear"]}, "settings": {"neighbors": null}},
+    {"id": "uk_exponential", "method": "universal_kriging", "conditions": {"variogram_model": "exponential", "drift_terms": ["regional_linear"]}, "settings": {"neighbors": null}}
+  ],
+  "integer_mapping": {"n_locations": {"design_levels": [0.0, 0.2, 0.4, 0.6, 0.8, 1.0], "physical_levels": [12, 19, 27, 34, 42, 49], "policy": "explicit_six_level_ordinal_lookup_v1", "lattice_atol": 2e-12}},
+  "replication": {"master_seed": 0, "replicate_ids": [0, 1, 2]},
+  "sensitivity": {
+    "method": "morris",
+    "trajectories": 100,
+    "optimal_trajectories": 20,
+    "levels": 6,
+    "local_optimization": true,
+    "design_seed": 123,
+    "analysis": {"seed": 123, "num_resamples": 1000, "conf_level": 0.95, "scaled": false}
+  },
+  "grid": {"extent": [0, 1000, 0, 1000, 0, 1000], "resolution": [50, 50, 50]},
+  "evaluation": {"interface_tolerance": 10.0, "primary_response": "interface_match", "responses": ["interface_match", "lithology_match", "mean_rmse", "mean_mae"]},
+  "resources": {
+    "rbf": {"partition": "c23ms", "cpus_per_task": 1, "memory_mib": 900},
+    "ordinary_kriging": {"partition": "c23ms", "cpus_per_task": 1, "memory_mib": 2048},
+    "universal_kriging": {"partition": "c23ms", "cpus_per_task": 1, "memory_mib": 2048}
+  },
+  "environment": {"OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1", "MPLBACKEND": "Agg", "PYVISTA_OFF_SCREEN": "true"},
+  "execution_authorized": false
+}

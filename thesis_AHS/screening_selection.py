@@ -44,6 +44,9 @@ def _factors(config):
 
 
 def _metadata(config, name):
+    if config.get("purpose") == "expanded_morris_design":
+        from thesis_AHS.morris_campaign_parameters import factor_metadata
+        return factor_metadata(name)
     if config["schema_version"] == 2:
         p = REGISTRY[name]
         return dict(scientific_category=p.role, factor_type=p.kind,
@@ -75,12 +78,17 @@ def _comparison(config, sensitivity, responses):
     v2 = config["schema_version"] == 2
     fixed = ({k: v for k, v in config["fixed"].items() if REGISTRY[k].role != "geometry"} if v2 else
              {p["name"]: p["value"] for p in config["parameters"] if not p["active"]})
-    return dict(schema_version=config["schema_version"], factors=_factors(config), fixed=fixed,
+    comparison = dict(schema_version=config["schema_version"], factors=_factors(config), fixed=fixed,
                 interpolation=config.get("interpolation"), sampling={k: v for k, v in config["sampling"].items() if k != "seed"},
                 grid=config.get("grid"), evaluation=config.get("evaluation"), responses=responses,
                 morris_levels=sensitivity["levels"], trajectories=sensitivity["trajectories"],
                 design_seed=sensitivity["design_seed"],
                 scaled=sensitivity["analysis"]["scaled"], confidence_level=sensitivity["analysis"]["conf_level"])
+    if config.get("purpose") == "expanded_morris_design":
+        comparison.update(integer_mapping=config["integer_mapping"],
+                          optimal_trajectories=sensitivity["optimal_trajectories"],
+                          local_optimization=sensitivity["local_optimization"])
+    return comparison
 
 
 def screening_source(configuration, rankings, *, sensitivity=None, responses=None,
@@ -92,7 +100,13 @@ def screening_source(configuration, rankings, *, sensitivity=None, responses=Non
     """
     config = validate_configuration(configuration)
     settings = deepcopy(sensitivity if sensitivity is not None else config.get("sensitivity"))
-    _validate_sensitivity(settings)
+    if config.get("purpose") == "expanded_morris_design":
+        from thesis_AHS.morris_campaign import validate_sensitivity
+        validate_sensitivity(settings)
+        if settings != config["sensitivity"]:
+            raise ValueError("Morris settings differ from the frozen expanded configuration.")
+    else:
+        _validate_sensitivity(settings)
     if settings["method"] != "morris":
         raise ValueError("Screening evidence requires completed Morris analysis.")
     if config["schema_version"] == 1 and settings != config["sensitivity"]:
@@ -316,7 +330,12 @@ def build_selection(sources, decision_manifest=None):
 
 def _validate_fixed(config, factor, value):
     name = factor["name"]
-    if config["schema_version"] == 2:
+    if config.get("purpose") == "expanded_morris_design":
+        from thesis_AHS.morris_campaign_parameters import PARAMETERS as CAMPAIGN_PARAMETERS, LOCATION_MAPPING
+        CAMPAIGN_PARAMETERS[name].definition.validate(value)
+        if name == "n_locations" and value not in LOCATION_MAPPING["physical_levels"]:
+            raise ValueError("An excluded ordinal location count must be a declared physical state.")
+    elif config["schema_version"] == 2:
         REGISTRY[name].validate(value)
     else:
         PARAMETERS[name].validate_value(value)
@@ -374,6 +393,8 @@ def reduced_sobol_configuration(parent_source, selection, *, experiment_id, sett
     schema-v2 retains its validated model definition with separate SA metadata.
     Its production runner intentionally remains disabled until integration.
     """
+    if parent_source["model_configuration"].get("purpose") == "expanded_morris_design":
+        raise ValueError("Expanded campaign evidence/decisions are supported; a reduced Sobol campaign requires a separately approved design-space/ordinal distribution. Do not project or silently reuse the Morris lattice.")
     _text(experiment_id, "new experiment_id")
     _validate_sensitivity(settings)
     if settings["method"] != "sobol":

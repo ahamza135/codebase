@@ -1,0 +1,12 @@
+{
+  "format": "claix_pilot_runtime_calibration_v1",
+  "source": "Completed CLAIX schema-v2 technical pilot; measured means supplied by the researcher on 2026-11-17",
+  "source_detail": "Aggregated measurements, not reconstructed per-case records",
+  "scientific_revision": "82af1b7f898b2409eb8ee53eebdaf80e8f404804",
+  "cases_per_method": 5,
+  "cpus_per_case": 1,
+  "worker_mean_seconds": {"rbf": 13.1311873320, "ordinary_kriging": 43.3298028430, "universal_kriging": 47.5708624184},
+  "slurm_elapsed_mean_seconds": {"rbf": 16.6, "ordinary_kriging": 48.8, "universal_kriging": 53.2},
+  "allocation_contingency_fraction": 0.25,
+  "queue_wait_included": false
+}
