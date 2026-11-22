@@ -1,0 +1,511 @@
+{
+  "format": "expanded_morris_campaign_v2",
+  "campaign_id": "expanded_morris_schema_v2_v2_stability_final",
+  "validated_scientific_revision": "82af1b7f898b2409eb8ee53eebdaf80e8f404804",
+  "pilot_acceptance": {
+    "basis": "User-confirmed formal CLAIX technical pilot pass, 2026-11-17",
+    "successful_cases": 15,
+    "technical_ready_for_expanded_morris_design": true,
+    "production_authorized": false,
+    "kriging_memory_mib": 2048
+  },
+  "sampling": {
+    "generator": "fixed_count_sequential_v1",
+    "domain": [
+      0,
+      1000,
+      0,
+      1000
+    ],
+    "candidate_count": 64
+  },
+  "geometry": {
+    "family": "configurable_sinusoidal_fold",
+    "settings": {
+      "base_elevation": 400.0,
+      "origin": [
+        0.0,
+        0.0
+      ]
+    },
+    "domain": [
+      0,
+      1000,
+      0,
+      1000,
+      0,
+      1000
+    ]
+  },
+  "common_factors": [
+    {
+      "name": "n_locations",
+      "bounds": [
+        12,
+        49
+      ]
+    },
+    {
+      "name": "arrangement_beta",
+      "bounds": [
+        -8.0,
+        8.0
+      ]
+    },
+    {
+      "name": "coverage",
+      "bounds": [
+        0.6,
+        1.0
+      ]
+    },
+    {
+      "name": "completeness",
+      "bounds": [
+        0.6,
+        1.0
+      ]
+    },
+    {
+      "name": "noise_z_std",
+      "bounds": [
+        0.0,
+        5.0
+      ]
+    },
+    {
+      "name": "wavelength",
+      "bounds": [
+        600.0,
+        1200.0
+      ]
+    },
+    {
+      "name": "fold_steepness",
+      "bounds": [
+        0.3,
+        1.2
+      ]
+    },
+    {
+      "name": "fold_axis_azimuth",
+      "bounds": [
+        0.0,
+        150.0
+      ]
+    },
+    {
+      "name": "tilt_x",
+      "bounds": [
+        -0.05,
+        0.05
+      ]
+    },
+    {
+      "name": "tilt_y",
+      "bounds": [
+        -0.05,
+        0.05
+      ]
+    },
+    {
+      "name": "stack_thickness",
+      "bounds": [
+        120.0,
+        250.0
+      ]
+    }
+  ],
+  "method_factors": {
+    "rbf": [
+      {
+        "name": "log10_smoothing",
+        "bounds": [
+          2.0,
+          4.0
+        ]
+      },
+      {
+        "name": "log2_a_z",
+        "bounds": [
+          -1.0,
+          1.0
+        ]
+      }
+    ],
+    "kriging": [
+      {
+        "name": "range_spacing_ratio",
+        "bounds": [
+          4.342494230720458,
+          17.369976922881833
+        ]
+      },
+      {
+        "name": "nugget_fraction",
+        "bounds": [
+          0.005,
+          0.2
+        ]
+      },
+      {
+        "name": "log2_anisotropy_scaling_y",
+        "bounds": [
+          -1.0,
+          1.0
+        ]
+      },
+      {
+        "name": "log2_anisotropy_scaling_z",
+        "bounds": [
+          -1.0,
+          1.0
+        ]
+      },
+      {
+        "name": "anisotropy_angle_x",
+        "bounds": [
+          -30.0,
+          30.0
+        ]
+      },
+      {
+        "name": "anisotropy_angle_y",
+        "bounds": [
+          -30.0,
+          30.0
+        ]
+      },
+      {
+        "name": "anisotropy_angle_z",
+        "bounds": [
+          -90.0,
+          90.0
+        ]
+      }
+    ]
+  },
+  "conditions": [
+    {
+      "id": "rbf_tps_degree1",
+      "method": "rbf",
+      "conditions": {
+        "kernel": "thin_plate_spline",
+        "degree": 1
+      },
+      "settings": {
+        "epsilon": null,
+        "neighbors": null
+      }
+    },
+    {
+      "id": "rbf_tps_degree2",
+      "method": "rbf",
+      "conditions": {
+        "kernel": "thin_plate_spline",
+        "degree": 2
+      },
+      "settings": {
+        "epsilon": null,
+        "neighbors": null
+      }
+    },
+    {
+      "id": "ok_gaussian",
+      "method": "ordinary_kriging",
+      "conditions": {
+        "variogram_model": "gaussian"
+      },
+      "settings": {
+        "neighbors": null
+      }
+    },
+    {
+      "id": "ok_spherical",
+      "method": "ordinary_kriging",
+      "conditions": {
+        "variogram_model": "spherical"
+      },
+      "settings": {
+        "neighbors": null
+      }
+    },
+    {
+      "id": "ok_exponential",
+      "method": "ordinary_kriging",
+      "conditions": {
+        "variogram_model": "exponential"
+      },
+      "settings": {
+        "neighbors": null
+      }
+    },
+    {
+      "id": "uk_gaussian",
+      "method": "universal_kriging",
+      "conditions": {
+        "variogram_model": "gaussian",
+        "drift_terms": [
+          "regional_linear"
+        ]
+      },
+      "settings": {
+        "neighbors": null
+      }
+    },
+    {
+      "id": "uk_spherical",
+      "method": "universal_kriging",
+      "conditions": {
+        "variogram_model": "spherical",
+        "drift_terms": [
+          "regional_linear"
+        ]
+      },
+      "settings": {
+        "neighbors": null
+      }
+    },
+    {
+      "id": "uk_exponential",
+      "method": "universal_kriging",
+      "conditions": {
+        "variogram_model": "exponential",
+        "drift_terms": [
+          "regional_linear"
+        ]
+      },
+      "settings": {
+        "neighbors": null
+      }
+    }
+  ],
+  "integer_mapping": {
+    "n_locations": {
+      "design_levels": [
+        0.0,
+        0.2,
+        0.4,
+        0.6,
+        0.8,
+        1.0
+      ],
+      "physical_levels": [
+        12,
+        19,
+        27,
+        34,
+        42,
+        49
+      ],
+      "policy": "explicit_six_level_ordinal_lookup_v1",
+      "lattice_atol": 2e-12
+    }
+  },
+  "replication": {
+    "master_seed": 0,
+    "replicate_ids": [
+      0,
+      1,
+      2
+    ]
+  },
+  "sensitivity": {
+    "method": "morris",
+    "trajectories": 100,
+    "optimal_trajectories": 20,
+    "levels": 6,
+    "local_optimization": true,
+    "design_seed": 123,
+    "analysis": {
+      "seed": 123,
+      "num_resamples": 1000,
+      "conf_level": 0.95,
+      "scaled": false
+    }
+  },
+  "grid": {
+    "extent": [
+      0,
+      1000,
+      0,
+      1000,
+      0,
+      1000
+    ],
+    "resolution": [
+      50,
+      50,
+      50
+    ]
+  },
+  "evaluation": {
+    "interface_tolerance": 10.0,
+    "extraction_mode": "linear_crossing_v2",
+    "no_crossing_policy": "fail",
+    "primary_absolute_response": "quality_mean_percent",
+    "primary_interpolation_responses": [
+      "log_relative_rmse",
+      "log_relative_mae"
+    ],
+    "absolute_responses": [
+      "quality_mean_percent",
+      "lithology_match_percent",
+      "mean_rmse",
+      "mean_mae"
+    ],
+    "interpolation_responses": [
+      "relative_rmse",
+      "relative_mae",
+      "log_relative_rmse",
+      "log_relative_mae"
+    ],
+    "reference_error_floor": 1e-12,
+    "relative_error_policy": "log((candidate+epsilon)/(reference+epsilon)) only when either error <= epsilon; raw ratios null when reference <= epsilon"
+  },
+  "resources": {
+    "rbf": {
+      "partition": "c23ms",
+      "cpus_per_task": 1,
+      "memory_mib": 900
+    },
+    "ordinary_kriging": {
+      "partition": "c23ms",
+      "cpus_per_task": 1,
+      "memory_mib": 2048
+    },
+    "universal_kriging": {
+      "partition": "c23ms",
+      "cpus_per_task": 1,
+      "memory_mib": 2048
+    }
+  },
+  "environment": {
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "MPLBACKEND": "Agg",
+    "PYVISTA_OFF_SCREEN": "true"
+  },
+  "execution_authorized": false,
+  "scientific_revision": "supervisor_review_november_2026_v2_stability_final",
+  "supersession": [
+    "sub-cell interface evaluation",
+    "randomized coverage-window realization",
+    "randomized fold phase",
+    "spacing-relative Kriging range",
+    "paired reference/relative responses",
+    "supervisor review dated November 2026"
+  ],
+  "range_calibration": {
+    "format": "range_spacing_calibration_v2",
+    "source_campaign_id": "expanded_morris_schema_v2_v1",
+    "source_manifest_sha256": "3ba52f87e147520e89d08b8a63cb9688423e33952c7bdd7a67c6c4f876131cb7",
+    "source_design_hashes": {
+      "experiments/expanded_morris_schema_v2_v1_ok_gaussian_rep0/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_ok_gaussian_rep1/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_ok_gaussian_rep2/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_ok_spherical_rep0/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_ok_spherical_rep1/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_ok_spherical_rep2/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_ok_exponential_rep0/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_ok_exponential_rep1/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_ok_exponential_rep2/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_uk_gaussian_rep0/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_uk_gaussian_rep1/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_uk_gaussian_rep2/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_uk_spherical_rep0/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_uk_spherical_rep1/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_uk_spherical_rep2/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_uk_exponential_rep0/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_uk_exponential_rep1/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55",
+      "experiments/expanded_morris_schema_v2_v1_uk_exponential_rep2/design.csv": "06f6ece2f7466ee63226c7cc98f97983a8952c3f86e8a829dc0daf25e8eb0c55"
+    },
+    "population": "all 6840 matched Kriging rows, with original row multiplicity",
+    "replicate_policy": "v1 saved design coordinates with v2 coverage-position and fold-phase realizations",
+    "row_count": 6840,
+    "unique_data_states": 720,
+    "spacing_distribution": {
+      "minimum": 16.816935075120885,
+      "p05": 23.07299814252037,
+      "median": 69.08472045344027,
+      "p95": 187.65801545809876,
+      "maximum": 229.32615116055302
+    },
+    "legacy_xyz_spacing_distribution": {
+      "minimum": 16.646730632627296,
+      "p05": 23.07196749560739,
+      "median": 68.99175958959313,
+      "p95": 187.7372775316618,
+      "maximum": 230.62757319700867
+    },
+    "unique_xy_spacing_distribution": {
+      "minimum": 15.584564032721712,
+      "p05": 21.541973320818684,
+      "median": 62.92540076330097,
+      "p95": 182.5942598055283,
+      "maximum": 265.5559281576673
+    },
+    "spacing_definition": "mean nearest-neighbour physical XYZ structural observations, before anisotropy",
+    "old_nominal_physical_bounds": [
+      300.0,
+      1200.0
+    ],
+    "median_spacing": 69.08472045344027,
+    "ratio_bounds": [
+      4.342494230720458,
+      17.369976922881833
+    ],
+    "reference_range_ratio": 14.474980769068194,
+    "induced_physical_ranges_at_spacing_quantiles": {
+      "minimum": [
+        73.02744354211296,
+        292.10977416845185
+      ],
+      "p05": [
+        100.19436131931855,
+        400.7774452772742
+      ],
+      "median": [
+        300.0,
+        1200.0
+      ],
+      "p95": [
+        814.9038494752444,
+        3259.6153979009778
+      ],
+      "maximum": [
+        995.8474883680292,
+        3983.3899534721168
+      ]
+    },
+    "models_evaluated": 0,
+    "sbatch_calls": 0,
+    "range_scientific_review": "accepted_without_clipping_v2",
+    "range_review_note": "Physical 3D range 73.02744354211296 to 3983.3899534721168 is positive and finite. Long ranges beyond the domain are legitimate long-correlation regimes, not invalid lengths; weak range identifiability and conditioning at zero nugget remain limitations. No clipping or new hard cutoffs."
+  },
+  "realization_policy": "replicate_coverage_and_phase_v2",
+  "stability_review": {
+    "approved": true,
+    "approval_basis": "Explicit researcher approval following the targeted UK Gaussian stability pilot, November 2026",
+    "parameter": "nugget_fraction",
+    "methods": [
+      "ordinary_kriging",
+      "universal_kriging"
+    ],
+    "previous_bounds": [
+      0.0,
+      0.2
+    ],
+    "approved_bounds": [
+      0.005,
+      0.2
+    ],
+    "precursor_manifest_sha256": "48c9aebcdfa4a7ad6b639a76935ff5d33c777de6d4e4611af83903496d742850",
+    "pilot_plan_sha256": "fe49f9be1dcd56b872ba450e76f23bdf96c3656be44b61061a75f94282354c9f",
+    "pilot_decision_sha256": "f261022efe296455dc2bb09b3daa82ab369ee4fb9fe8126c9171bd6ed9664dcd",
+    "rationale": "Smallest tested positive fraction made all five UK Gaussian flagged states full rank and valid under strict sub-cell evaluation; shared OK/UK bounds preserve a common screened space. Zero nugget is not universally invalid.",
+    "not_an_accuracy_optimum": true
+  }
+}
