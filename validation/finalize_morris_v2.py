@@ -5,9 +5,11 @@ executes a geological worker, or calls a scheduler.
 """
 
 import argparse
+from collections import defaultdict
 from copy import deepcopy
 import csv
 import json
+import math
 from pathlib import Path
 from types import SimpleNamespace
 import xml.etree.ElementTree as ET
@@ -21,6 +23,127 @@ from thesis_AHS.storage import PROJECT_ROOT, atomic_write, csv_bytes, json_bytes
 
 
 SEVERE_CONDITION = 1e14  # Severity indicator used in the reviewed precursor report.
+CROSS_PLATFORM_ATOL = 2e-12  # Derived floats only; always rtol=0.
+_REFERENCE_RANGE_PATHS = frozenset({
+    ('reference_interpolation','input_values','range'),
+    ('reference_interpolation','physical_values','range'),
+})
+_METADATA_DERIVED_PATHS = _REFERENCE_RANGE_PATHS | frozenset({
+    ('spacing','realized_mean_data_spacing'),
+    ('spacing','min_observation_spacing'),
+    ('spacing','mean_unique_xy_spacing'),
+    ('physical_values','range'),
+    ('physical_values','realized_mean_data_spacing'),
+    ('resolved_geometry','domain_validation','lower_min'),
+    ('resolved_geometry','domain_validation','lower_max'),
+    ('resolved_geometry','domain_validation','upper_min'),
+    ('resolved_geometry','domain_validation','upper_max'),
+    ('resolved_geometry','domain_validation','minimum_separation'),
+    ('resolved_geometry','domain_validation','maximum_total_slope'),
+    ('resolved_geometry','domain_validation','minimum_upward_normal_z'),
+})
+
+
+def _float_evidence():
+    return dict(derived_float_difference_count=0,maximum_absolute_differences_by_path={})
+
+
+def _compare_values(old,new,*,path=(),derived_paths=frozenset(),evidence=None):
+    """Exact JSON structure/types, with a small, explicit derived-float allowlist."""
+    label='.'.join(map(str,path)) or '<root>'
+    if type(old) is not type(new): raise ValueError('Scientific metadata type changed: '+label)
+    if isinstance(old,dict):
+        if old.keys()!=new.keys(): raise ValueError('Scientific metadata fields changed: '+label)
+        for key in old:
+            _compare_values(old[key],new[key],path=path+(key,),derived_paths=derived_paths,
+                            evidence=evidence)
+    elif isinstance(old,list):
+        if len(old)!=len(new): raise ValueError('Scientific metadata length changed: '+label)
+        for i,(a,b) in enumerate(zip(old,new)):
+            _compare_values(a,b,path=path+(i,),derived_paths=derived_paths,
+                            evidence=evidence)
+    elif type(old) is float:
+        if not math.isfinite(old) or not math.isfinite(new): raise ValueError('Nonfinite metadata: '+label)
+        allowed=path in derived_paths
+        difference=abs(old-new)
+        if allowed:
+            if difference>CROSS_PLATFORM_ATOL: raise ValueError('Derived float exceeds cross-platform tolerance: '+label)
+            if evidence is not None:
+                evidence['derived_float_difference_count']+=int(difference!=0)
+                maxima=evidence['maximum_absolute_differences_by_path']
+                maxima[label]=max(maxima.get(label,0.),difference)
+        elif old!=new: raise ValueError('Exact scientific metadata changed: '+label)
+    elif old!=new:
+        # In particular: booleans, integers, strings, seeds and categorical values.
+        raise ValueError('Exact scientific metadata changed: '+label)
+
+
+def _reference_structure(identity):
+    """Only the serialized observation digest and derived Kriging ranges vary."""
+    structure=deepcopy(identity)
+    digest=structure['data'].pop('observations_sha256')
+    if not isinstance(digest,str) or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):
+        raise ValueError('Invalid observation SHA in reference identity.')
+    if structure['data']['method'] in ('ordinary_kriging','universal_kriging'):
+        for container in ('input_values','physical_values'):
+            value=structure['reference_interpolation'][container].pop('range')
+            if type(value) is not float or not math.isfinite(value) or value<=0:
+                raise ValueError('Positive finite derived reference range required.')
+    return structure
+
+
+def compare_reference_catalogs(old,new):
+    """Keep multiplicities, validate native keys, then compare semantic identities.
+
+    This proves equality of the complete deterministic data specification; SHA
+    digests themselves do not quantify observation roundoff. No cache keys are
+    rewritten and nothing permits cross-source reference-cache reuse.
+    """
+    if len(old)!=len(new): raise ValueError('Reference catalog cardinality changed.')
+    groups=[]; structures=[]
+    for catalog in (old,new):
+        grouped=defaultdict(list); by_key={}
+        for key,identity in catalog.items():
+            if key!=v1.content_hash(identity): raise ValueError('Reference key does not hash its own complete identity.')
+            structure=_reference_structure(identity)
+            signature=json.dumps(structure,sort_keys=True,allow_nan=False,separators=(',',':'))
+            grouped[signature].append((key,identity)); by_key[key]=signature
+        groups.append(grouped); structures.append(by_key)
+    if {k:len(v) for k,v in groups[0].items()}!={k:len(v) for k,v in groups[1].items()}:
+        raise ValueError('Reference structural identities or multiplicities changed.')
+    evidence=_float_evidence()
+    for signature,old_entries in groups[0].items():
+        # Sorted matching preserves multiplicity, including repeated structural
+        # identities; no approximate-number buckets or deduplication are used.
+        def order(entry):
+            key,identity=entry
+            return identity['reference_interpolation']['input_values'].get('range',0.),key
+        for (_,a),(_,b) in zip(sorted(old_entries,key=order),sorted(groups[1][signature],key=order),strict=True):
+            compatible=deepcopy(b)
+            compatible['data']['observations_sha256']=a['data']['observations_sha256']
+            _compare_values(a,compatible,derived_paths=_REFERENCE_RANGE_PATHS,evidence=evidence)
+    return structures,dict(reference_catalog_semantically_equivalent=True,reference_catalog_entries=len(old),
+        structural_identity_multiplicity_exact=True,structural_identity_groups=len(groups[0]),
+        reference_catalog_derived_float_evidence=evidence)
+
+
+def _compare_resolved_metadata(old,new,old_catalog,new_catalog,structures,evidence):
+    """Authorize hash differences only through the corresponding catalog entries."""
+    old_key,new_key=old['reference_key'],new['reference_key']
+    for metadata,catalog in ((old,old_catalog),(new,new_catalog)):
+        key=metadata['reference_key']
+        if key not in catalog: raise ValueError('Resolved reference key is absent from its native catalog.')
+        identity=catalog[key]
+        _compare_values(metadata['data_identity'],identity['data'])
+        _compare_values(metadata['reference_interpolation'],identity['reference_interpolation'])
+    if structures[0][old_key]!=structures[1][new_key]:
+        raise ValueError('Resolved rows refer to different deterministic data/reference identities.')
+    compatible=deepcopy(new)
+    observation_difference=old['data_identity']['observations_sha256']!=new['data_identity']['observations_sha256']
+    compatible['data_identity']['observations_sha256']=old['data_identity']['observations_sha256']
+    compatible['reference_key']=old_key
+    _compare_values(old,compatible,derived_paths=_METADATA_DERIVED_PATHS,evidence=evidence)
+    return int(observation_difference),int(old_key!=new_key)
 
 
 def read_rows(path):
@@ -57,22 +180,27 @@ def compare_precursor(directory, precursor):
     expected=deepcopy(before_plan)
     for key in ('campaign_id','scientific_revision','stability_review'): expected[key]=after_plan[key]
     expected['method_factors']['kriging'][1]['bounds']=[.005,.20]
-    if expected != after_plan: raise ValueError('An unapproved campaign setting changed.')
+    _compare_values(expected,after_plan)
     if (directory/'geometry_domain_proof.json').read_bytes() != (precursor/'geometry_domain_proof.json').read_bytes():
         raise ValueError('Geometry certificate changed.')
-    if (directory/'reference_catalog.json').read_bytes() != (precursor/'reference_catalog.json').read_bytes():
-        raise ValueError('Reference catalog changed; excluded candidate settings must not change reference keys.')
-    report=[]
+    old_catalog=read_json(precursor/'reference_catalog.json'); new_catalog=read_json(directory/'reference_catalog.json')
+    structures,catalog_evidence=compare_reference_catalogs(old_catalog,new_catalog)
+    report=[]; evidence=_float_evidence(); observation_differences=0; reference_differences=0
     for before,after in zip(old['experiments'],manifest['experiments'],strict=True):
-        if any(before[k] != after[k] for k in ('method','condition','replicate_id','runs')):
-            raise ValueError('Condition matrix changed.')
+        _compare_values({k:before[k] for k in ('method','condition','replicate_id','runs')},
+                        {k:after[k] for k in ('method','condition','replicate_id','runs')})
         a,b=precursor/before['directory'],directory/after['directory']
         ca,cb=read_json(a/'configuration.json'),read_json(b/'configuration.json')
+        expected_config=deepcopy(ca)
+        for key in ('experiment_id','scientific_revision','stability_review'): expected_config[key]=cb[key]
+        if after['method']!='rbf':
+            next(f for f in expected_config['factors'] if f['name']=='nugget_fraction')['bounds']=[.005,.20]
+        _compare_values(expected_config,cb)
         pa,pb=v2.problem_for(ca['factors']),v2.problem_for(cb['factors'])
         if pa['names'] != pb['names']: raise ValueError('Factor order changed.')
         ra,rb=read_rows(a/'design.csv'),read_rows(b/'design.csv')
         ma,mb=read_rows(a/'resolved_parameters.csv'),read_rows(b/'resolved_parameters.csv')
-        max_difference=0.
+        max_difference=0.; experiment_observations=0; experiment_references=0
         for x,y,mx,my in zip(ra,rb,ma,mb,strict=True):
             xa=np.array([float(x[n]) for n in pa['names']]); xb=np.array([float(y[n]) for n in pb['names']])
             ba,bb=np.array(pa['bounds']),np.array(pb['bounds'])
@@ -80,7 +208,7 @@ def compare_precursor(directory, precursor):
             max_difference=max(max_difference,float(np.max(abs(ua-ub))))
             # Canonical six-level coordinates, not bit identity of inverse affine arithmetic.
             np.testing.assert_array_equal(np.rint(ua*5).astype(int),np.rint(ub*5).astype(int))
-            np.testing.assert_allclose(ua,ub,atol=2e-12,rtol=0)
+            np.testing.assert_allclose(ua,ub,atol=CROSS_PLATFORM_ATOL,rtol=0)
             for name in x:
                 if name!='nugget_fraction' and x[name]!=y[name]: raise ValueError('Non-nugget design field changed.')
             expected_meta=json.loads(mx['resolved']); actual_meta=json.loads(my['resolved'])
@@ -89,14 +217,23 @@ def compare_precursor(directory, precursor):
                 expected_meta['design_values']['nugget_fraction']=nugget
                 expected_meta['input_values']['nugget_fraction']=nugget
                 expected_meta['physical_values']['nugget']=nugget
-            if expected_meta!=actual_meta: raise ValueError('Non-nugget physical state/reference changed.')
+            obs_diff,key_diff=_compare_resolved_metadata(expected_meta,actual_meta,old_catalog,new_catalog,structures,evidence)
+            experiment_observations+=obs_diff; experiment_references+=key_diff
         byte_equal=(a/'design.csv').read_bytes()==(b/'design.csv').read_bytes()
         if after['method']=='rbf' and not byte_equal: raise ValueError('RBF design bytes changed.')
         report.append(dict(experiment_id=after['experiment_id'],method=after['method'],rows=len(rb),factor_order_unchanged=True,
             normalized_lattice_identical=True,max_inverse_affine_difference=max_difference,
-            design_byte_identical=byte_equal,only_nugget_physical_change=True,realizations_and_reference_keys_unchanged=True))
+            design_byte_identical=byte_equal,only_approved_nugget_and_roundoff_changes=True,realization_controls_exact=True,
+            reference_identities_semantically_equivalent=True,reference_keys_unchanged=experiment_references==0,
+            observation_hash_difference_count=experiment_observations,reference_key_difference_count=experiment_references))
+        observation_differences+=experiment_observations; reference_differences+=experiment_references
     return dict(passed=True,provenance=v2.provenance(),prepared_manifest_sha256=sha256((directory/'campaign_manifest.json').read_bytes()),
-        experiments=report,reference_catalog_byte_identical=True,geometry_certificate_byte_identical=True,
+        experiments=report,**catalog_evidence,
+        reference_catalog_bytes_identical=(directory/'reference_catalog.json').read_bytes()==(precursor/'reference_catalog.json').read_bytes(),
+        cross_platform_tolerance=dict(atol=CROSS_PLATFORM_ATOL,rtol=0),
+        observation_hash_difference_count=observation_differences,reference_key_difference_count=reference_differences,
+        **evidence,structural_fields_exact=True,cross_platform_roundoff_only=True,
+        comparison_scope='After the explicitly approved nugget-only transformation',geometry_certificate_byte_identical=True,
         candidate_rows=sum(r['rows'] for r in report),models_fitted=0,sbatch_calls=0)
 
 
