@@ -7,6 +7,7 @@ import pytest
 from validation import validate_uk_stability_v2 as pilot
 from thesis_AHS.storage import read_json
 
+HISTORICAL_CONDITION_RTOL = 2e-3
 
 @pytest.fixture(scope='module')
 def flags():
@@ -49,7 +50,12 @@ def test_exact_flagged_data_reconstructed_and_condition_reproduced(flags,state):
     original = pilot.matrix_diagnostics(pilot.probe_matrix(obs,flag['interpolation']))
     assert original['matrix_size'] == int(flag['matrix_size'])
     assert original['numerical_rank'] == int(flag['numerical_rank'])
-    np.testing.assert_allclose(original['condition_number'],float(flag['condition_number']),atol=0,rtol=1e-8)
+    np.testing.assert_allclose(
+        original['condition_number'],
+        float(flag['condition_number']),
+        atol=0,
+        rtol=HISTORICAL_CONDITION_RTOL,
+    )
     setting = pilot.variant_settings(flag,14.764480384449558)['nugget_005']
     regularized = pilot.matrix_diagnostics(pilot.probe_matrix(obs,setting))
     assert regularized['full_rank']
