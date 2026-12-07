@@ -1,7 +1,7 @@
 """
 WBGeo workflow components for loading geological input data from files.
 
-Provides components for creating RegularGrid instances and loading structural
+Provides components for creating RegularGrid and OctreeGrid instances and loading structural
 and fault input data from CSV and JSON files into the pipeline.
 """
 import collections
@@ -22,48 +22,50 @@ from core.object_components import InputData_StructuralElements, InputData_Fault
 from core.structural_modeling_components.structural_modeling_visualization.structural_modeling_visualization import \
   plot_input_data_3D, plot_fault_input_data_3D
 from core.structural_modeling_components.structural_objects.grids import grid_classes
+from core import workbench_palette as palette
 
 # Add some file path types:
 # The frontend handles these specially (via their identifier); in the backend they are strings.
 # typing.Annotated is used because @wbgeo_type cannot be applied to builtin types.
 CSVFileDataType = typing.Annotated[
-  str, AnnotatedScriptType(name='path', color='aqua', identifier='CSVFileDataType',
+  str, AnnotatedScriptType(name='path', color=palette.PARAMETER, identifier='CSVFileDataType',
                            controlled='RemoteFile|endswith=.csv')]
 SurfaceCSVFileDataType = typing.Annotated[
-  str, AnnotatedScriptType(name='path', color='aqua', identifier='SurfaceCSVFileDataType',
+  str, AnnotatedScriptType(name='path', color=palette.PARAMETER, identifier='SurfaceCSVFileDataType',
                            controlled='RemoteFile|endswith=.csv|contains=surface_points')]
 OrientationsCSVFileDataType = typing.Annotated[
-  str, AnnotatedScriptType(name='path', color='aqua', identifier='OrientationsCSVFileDataType',
+  str, AnnotatedScriptType(name='path', color=palette.PARAMETER, identifier='OrientationsCSVFileDataType',
                            controlled='RemoteFile|endswith=.csv|contains=orientations_')]
 JSONFileDataType = typing.Annotated[
-  str, AnnotatedScriptType(name='path', color='aqua', identifier='JSONFileDataType',
+  str, AnnotatedScriptType(name='path', color=palette.PARAMETER, identifier='JSONFileDataType',
                            controlled='RemoteFile|endswith=.json')]
 
 # todo: ALu improve these by giving them a fixed tuple instead of Table?
 # The following two annotations allow editing of extent/resolution via the web-UI.
 AExtent6 = typing.Annotated[
-  grid_classes.Extent6, AnnotatedScriptType(name='grid_classes.Extent6', color='aqua',
+  grid_classes.Extent6, AnnotatedScriptType(name='grid_classes.Extent6', color=palette.PARAMETER,
                                             identifier='grid_classes.Extent6',
                                             controlled='Tuple|xmin|xmax|ymin|ymax|zmin|zmax')]
 AResolution3 = typing.Annotated[
-  grid_classes.Resolution3, AnnotatedScriptType(name='grid_classes.Resolution3', color='aqua',
+  grid_classes.Resolution3, AnnotatedScriptType(name='grid_classes.Resolution3', color=palette.PARAMETER,
                                                 identifier='grid_classes.Resolution3',
                                                 controlled='Tuple|x|y|z')]
 
 FaultNames = typing.Annotated[
-  typing.List[str], AnnotatedScriptType(name='Fault Names', color='aqua',
+  typing.List[str], AnnotatedScriptType(name='Fault Names', color=palette.PARAMETER,
                                         identifier='wbgeo::FaultNames',
                                         controlled='List|FaultName')]
 
 
 @wbgeo_component(description='Regular (axis-aligned) grid defined by an extent and a 3D resolution',
                  title='Regular Grid',
-                 color='#b0dfa9',
-                 border_color='#000000',
+                 color=palette.STRUCTURAL_INPUT,
+                 border_color=palette.BORDER,
                  group='Inputs',
                  identifier='wbgeo::regular_grid',
                  return_name='grid',
                  is_object_type=True,
+                 positionInGroup=990,
                  )
 def _regular_grid_constr(extent: AExtent6 = (0, 1000, 0, 1000, 0, 1000),
                          resolution: AResolution3 = (50, 50, 50)) -> grid_classes.RegularGrid:
@@ -89,13 +91,76 @@ def _regular_grid_constr(extent: AExtent6 = (0, 1000, 0, 1000, 0, 1000),
   return grid_classes.RegularGrid(extent, resolution)
 
 
+AGapMitigation = typing.Annotated[
+  grid_classes.GapMitigation, AnnotatedScriptType(name='grid_classes.GapMitigation', color=palette.PARAMETER,
+                                                  identifier='grid_classes.GapMitigation',
+                                                  controlled='Select|balance_mesh_depth_adjacency|none')]
+
+ACellBalance = typing.Annotated[
+  grid_classes.CellBalance, AnnotatedScriptType(name='grid_classes.CellBalance', color=palette.PARAMETER,
+                                                identifier='grid_classes.CellBalance',
+                                                controlled='Select|none|face_2to1')]
+
+
+@wbgeo_component(description='Adaptive octree grid defined by an extent, base blocks and a maximum refinement level',
+                 title='Octree Grid',
+                 color=palette.STRUCTURAL_INPUT,
+                 border_color=palette.BORDER,
+                 group='Inputs',
+                 identifier='wbgeo::octree_grid',
+                 return_name='grid',
+                 is_object_type=True,
+                 positionInGroup=985,
+                 )
+def _octree_grid_constr(extent: AExtent6 = (0, 1000, 0, 1000, 0, 1000),
+                        base_resolution: AResolution3 = (4, 4, 4),
+                        max_level: int = 4,
+                        gap_mitigation: AGapMitigation = grid_classes.GapMitigation.BALANCE_MESH_DEPTH_ADJACENCY.value,
+                        cell_balance: ACellBalance = grid_classes.CellBalance.NONE.value,
+                        ) -> grid_classes.OctreeGrid:
+  """
+  Defines an adaptive 3D computation domain for the geological model.
+
+  The extent is split into base blocks, the coarsest cells of the grid. During
+  modeling, blocks are halved repeatedly (up to max_level times) only where
+  surfaces pass through them, so the grid is fine near contacts and faults and
+  coarse elsewhere. The finest cells match a regular grid with resolution
+  base_resolution * 2^max_level; the defaults correspond to 64 x 64 x 64.
+
+  Choose the base resolution so that the base blocks are close to cubic (e.g.
+  5 x 5 x 1 for a 20 x 20 x 4 km model). Thin layers or small fault blocks that
+  fit inside one base block without touching its corners can be missed, so a
+  finer base resolution is safer for such models.
+
+  Parameters
+  ----------
+  extent : tuple[float, float, float, float, float, float]
+      Bounding box as (xmin, xmax, ymin, ymax, zmin, zmax).
+  base_resolution : tuple[int, int, int]
+      Number of base blocks along each axis (bx, by, bz).
+  max_level : int
+      Number of times a base block can be halved, between 0 and 10.
+  gap_mitigation : GapMitigation
+      How gaps in the extracted surfaces are avoided.
+  cell_balance : CellBalance
+      Grading of the stored cells: "face_2to1" lets cells that share a face
+      differ by at most one level; "none" (default) has no constraint.
+
+  Returns
+  -------
+  OctreeGrid
+      Grid defining the computation domain.
+  """
+  return grid_classes.OctreeGrid(extent, base_resolution, max_level, gap_mitigation, cell_balance)
+
+
 GroupNames = typing.Annotated[
-  typing.List[str], AnnotatedScriptType(name='Group Names', color='aqua',
+  typing.List[str], AnnotatedScriptType(name='Group Names', color=palette.PARAMETER,
                                         identifier='wbgeo::GroupNames',
                                         controlled='List|GroupName|header=ORDER MATTERS: From top (younger) to bottom (older). Younger groups will erode older groups forming unconformities.')]
 
 
-@wbgeo_type(name='StructuralInputSmartInputOptions', color='orange',
+@wbgeo_type(name='StructuralInputSmartInputOptions', color=palette.PARAMETER,
             identifier='wbgeo::StructuralInputSmartInputOptions')
 class StructuralInputSmartInputOptions(pydantic.BaseModel):
   root: typing.Dict[str, str]  # mapping of formation name -> grouo
@@ -103,13 +168,18 @@ class StructuralInputSmartInputOptions(pydantic.BaseModel):
 
 @wbgeo_component(identifier='wbgeo:__internal__structural_input_smart_options',
                  title='structural_input_smart_options')
-def structural_input_smart_options(surface_points_file: SurfaceCSVFileDataType,
+def structural_input_smart_options(surface_points_file: typing.Optional[SurfaceCSVFileDataType],
                                    group_names: GroupNames
                                    ) -> CtrlGroup:
   datadir = pathlib.Path(__file__).parent.parent.parent.resolve().as_posix()
-  surface_points = pd.read_csv(os.path.join(datadir, surface_points_file))
-
-  formations = sorted(surface_points["formation"].unique())
+  # surface_points_file defaults to None (an empty canvas has no file picked
+  # yet) -- the mapping form just comes back empty until one is connected,
+  # rather than crashing on os.path.join(datadir, None).
+  try:
+    surface_points = pd.read_csv(os.path.join(datadir, surface_points_file))
+    formations = sorted(surface_points["formation"].unique())
+  except Exception:
+    formations = []
 
   group_options = ['<Exclude>'] + group_names
   dv = {
@@ -129,7 +199,7 @@ def structural_input_smart_options(surface_points_file: SurfaceCSVFileDataType,
   ]
                    )
 
-StructuralInputMappingOptions = typing.Annotated[typing.Dict[str, typing.Tuple[str, ...]], AnnotatedScriptType(name='wbgeo::StructuralInputMappingOptions', identifier='wbgeo::StructuralInputMappingOptions', color='orange')]
+StructuralInputMappingOptions = typing.Annotated[typing.Dict[str, typing.Tuple[str, ...]], AnnotatedScriptType(name='wbgeo::StructuralInputMappingOptions', identifier='wbgeo::StructuralInputMappingOptions', color=palette.PARAMETER)]
 
 @wbgeo_component(identifier='wbgeo:__internal__structural_input_smart_options_to_data',
                  title='structural_input_smart_options_to_data')
@@ -154,20 +224,21 @@ SmartStructuralInputSmartInputOptions = typing.Annotated[
 
 
 @wbgeo_component(description='Input data for a Structural Geological Model. Requires surface points, optionally orientations and a mapping file.',
-                 title='Input data for Structural Elements',
-                 color='#b0dfa9',
-                 border_color='#000000',
+                 title='Structural Input Data',
+                 color=palette.STRUCTURAL_INPUT,
+                 border_color=palette.BORDER,
                  group='Inputs',
                  identifier='wbgeo::geo_input_data',
                  return_name='input_data',
                  is_object_type=True,
+                 positionInGroup=980,
                  )
 def structural_input_data(
     name: str = 'Model 1',
-    surface_points_file: SurfaceCSVFileDataType = 'examples/synthetic_examples/model1/input_data/geological_data/model1_surface_points_df.csv',
-    orientations_file: typing.Optional[OrientationsCSVFileDataType] = 'examples/synthetic_examples/model1/input_data/geological_data/model1_orientations_df.csv',
-    group_names: GroupNames = ['Strat_Series1'],
-    mapping_object: SmartStructuralInputSmartInputOptions = {"Strat_Series1": ('rock2', 'rock1')}
+    surface_points_file: SurfaceCSVFileDataType = None,
+    orientations_file: typing.Optional[OrientationsCSVFileDataType] = None,
+    group_names: GroupNames = [],
+    mapping_object: SmartStructuralInputSmartInputOptions = {}
 ) -> InputData_StructuralElements:
   """
   Loads input data for a structural geological model from CSV and JSON files.
@@ -195,6 +266,9 @@ def structural_input_data(
   InputData_StructuralElements
       Ready to connect to the Compute Structural Model component.
   """
+  if surface_points_file is None:
+    raise ValueError("A surface points CSV file is required.")
+
   datadir = pathlib.Path(__file__).parent.parent.parent.resolve().as_posix()
 
   surface_points = pd.read_csv(os.path.join(datadir, surface_points_file))
@@ -234,10 +308,16 @@ def inspect_structural_input_data_plot_3D(input_data: InputData_StructuralElemen
 
 @wbgeo_component(identifier='wbgeo:__internal__faults_input_data_smart_options',
                  title='faults_input_data_smart_options')
-def faults_input_data_smart_options(fault_surface_points_file: SurfaceCSVFileDataType) -> CtrlGroup:
+def faults_input_data_smart_options(fault_surface_points_file: typing.Optional[SurfaceCSVFileDataType]) -> CtrlGroup:
   datadir = pathlib.Path(__file__).parent.parent.parent.resolve().as_posix()
-  surface_points = pd.read_csv(os.path.join(datadir, fault_surface_points_file))
-  formations = sorted(surface_points["formation"].unique())
+  # fault_surface_points_file defaults to None (an empty canvas has no file
+  # picked yet) -- the selection form just comes back empty until one is
+  # connected, rather than crashing on os.path.join(datadir, None).
+  try:
+    surface_points = pd.read_csv(os.path.join(datadir, fault_surface_points_file))
+    formations = sorted(surface_points["formation"].unique())
+  except Exception:
+    formations = []
   group_options = ['<Exclude>', '<Faults>']
   dv = {'<Exclude>': formations, '<Faults>': []}
   return CtrlGroup(id='root', inner=[
@@ -271,18 +351,19 @@ SmartFaultInputSmartInputOptions = typing.Annotated[
 
 @wbgeo_component(description='Input data for Fault Elements. Requires surface points and orientations.',
                  title='Fault Input Data',
-                 color='#b0dfa9',
-                 border_color='#000000',
+                 color=palette.STRUCTURAL_INPUT,
+                 border_color=palette.BORDER,
                  group='Inputs',
                  identifier='wbgeo::faults_input_data',
                  return_name='faults_data',
                  is_object_type=True,
+                 positionInGroup=970,
                  )
 def faults_input_data(
     name: str = 'Faults Model 2',
-    fault_surface_points_file: SurfaceCSVFileDataType = 'examples/synthetic_examples/model1/input_data/geological_data/model1_surface_points_df.csv',
-    fault_orientations_file: typing.Optional[OrientationsCSVFileDataType] = 'examples/synthetic_examples/model1/input_data/geological_data/model1_orientations_df.csv',
-    fault_names: SmartFaultInputSmartInputOptions = ['fault',]) -> InputData_FaultElements:
+    fault_surface_points_file: typing.Optional[SurfaceCSVFileDataType] = None,
+    fault_orientations_file: typing.Optional[OrientationsCSVFileDataType] = None,
+    fault_names: SmartFaultInputSmartInputOptions = []) -> InputData_FaultElements:
   """
   Loads input data for fault elements from CSV files.
 
@@ -312,6 +393,9 @@ def faults_input_data(
 
   if not fault_names:
     raise ValueError("At least one fault name must be provided.")
+
+  if fault_surface_points_file is None:
+    raise ValueError("A fault surface points CSV file is required.")
 
   surface_points = pd.read_csv(os.path.join(datadir, fault_surface_points_file))
 

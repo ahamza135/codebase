@@ -1,0 +1,60 @@
+# Code owners: who reviews changes to which part of the repository.
+#
+# GitHub requests a review from the owners of every file a pull request
+# changes. The LAST matching line wins, so general rules come first and more
+# specific ones below them. Several owners on one line: an approval from any
+# of them counts. Owners are teams of the WBGeo organisation (each with at
+# least two members); team membership is managed in the organisation
+# settings, not here. The maintainers team is listed on every line as a
+# backup, so a review is never blocked when an area team is unavailable.
+#
+# See https://docs.github.com/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+# Everything not covered below: maintainers
+*                                                       @WBGeo/maintainers
+
+# Structural modeling
+/core/structural_modeling_components/                   @WBGeo/structural-modeling @WBGeo/maintainers
+/core/loading_components/                               @WBGeo/structural-modeling @WBGeo/maintainers
+/tests/tests_structural_modeling_components/            @WBGeo/structural-modeling @WBGeo/maintainers
+
+# Meshing
+/core/meshing_components/                               @WBGeo/meshing @WBGeo/maintainers
+/tests/tests_meshing_components/                        @WBGeo/meshing @WBGeo/maintainers
+
+# Process simulation
+/core/simulation_components/                            @WBGeo/simulation @WBGeo/maintainers
+/core/hierarchical_simulation/                          @WBGeo/simulation @WBGeo/maintainers
+/tests/tests_simulation_components/                     @WBGeo/simulation @WBGeo/maintainers
+/tests/hierarchical_simulation/                         @WBGeo/simulation @WBGeo/maintainers
+
+# Visualization (incl. LiquidEarth); the visualization code inside an area
+# can be reviewed by that area's team or by the visualization team
+/core/liquidEarth_components/                           @WBGeo/visualization @WBGeo/maintainers
+/core/structural_modeling_components/structural_modeling_visualization/  @WBGeo/structural-modeling @WBGeo/visualization @WBGeo/maintainers
+/core/meshing_components/meshing_visualization/         @WBGeo/meshing @WBGeo/visualization @WBGeo/maintainers
+/core/simulation_components/simulation_visualization/   @WBGeo/simulation @WBGeo/visualization @WBGeo/maintainers
+/core/hierarchical_simulation/visualization/            @WBGeo/simulation @WBGeo/visualization @WBGeo/maintainers
+
+# Workbench infrastructure: component/type API, palette, Docker, CI
+/core/workbench_palette.py                              @WBGeo/workbench @WBGeo/maintainers
+/core/utility/                                          @WBGeo/workbench @WBGeo/maintainers
+/examples/pydantic_nodesapi_simulation.py               @WBGeo/workbench @WBGeo/maintainers
+/tests/test_component_signatures.py                     @WBGeo/workbench @WBGeo/maintainers
+/tests/test_workbench_palette.py                        @WBGeo/workbench @WBGeo/maintainers
+/docker/                                                @WBGeo/workbench @WBGeo/maintainers
+/docker-compose.yml                                     @WBGeo/workbench @WBGeo/maintainers
+/.github/workflows/                                     @WBGeo/workbench @WBGeo/maintainers
+
+# Documentation
+/docs/                                                  @WBGeo/docs @WBGeo/maintainers
+/mkdocs.yml                                             @WBGeo/docs @WBGeo/maintainers
+/README.md                                              @WBGeo/docs @WBGeo/maintainers
+/AGENTS.md                                              @WBGeo/docs @WBGeo/maintainers
+/Contributing.md                                        @WBGeo/docs @WBGeo/maintainers
+/CITATION.cff                                           @WBGeo/docs @WBGeo/maintainers
+
+# Code owners and repository setup
+/.github/CODEOWNERS                                     @WBGeo/maintainers
+/CODE_OF_CONDUCT.md                                     @WBGeo/maintainers
+/SECURITY.md                                            @WBGeo/maintainers

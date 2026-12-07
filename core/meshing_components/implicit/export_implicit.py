@@ -6,23 +6,32 @@ from numpy.typing import NDArray
 from py_api_wbgeo.nodesapi import wbgeo_component
 from core.meshing_components.explicit.unstructured.mesh_data import classify_boundary_nodes, \
   build_point_sets
-from core.object_components import MeshResults, StructuralModelResults, ExtentData
+from core.object_components import MeshResults, StructuralModelResults, ExtentData, MeshType
+from core.meshing_components.pre_checks import pre_check_regular_grid
+from core import workbench_palette as palette
 
 
 @wbgeo_component(
     description='Provides structured implicit mesh as unstructured',
     title='Create Structured Implicit Mesh',
-    color='#cc9999',
-    border_color='#000000',
+    color=palette.MESH,
+    border_color=palette.BORDER,
     group='Meshing',
+    positionInGroup=970,
     identifier='wbgeo::create_structured_implicit_mesh_meshio',
     return_name='Mesh',
+    input_checks=[pre_check_regular_grid],
 )
 def create_implicit_structured_mesh(geomodel_result: StructuralModelResults, extent: ExtentData = []) -> MeshResults:
     """
     Create a structured hexahedral mesh and return as meshio points, cells, and cell_data.
     Block IDs are reversed so the highest block becomes 0.
+
+    Raises:
+        ValueError: geomodel_result's structural model is on an OctreeGrid.
     """
+    # Pre-checks can be ignored/skipped by a caller, so also enforced here.
+    pre_check_regular_grid(geomodel_result)
 
     # Get extent
     if extent is None or len(extent) == 0:
@@ -118,5 +127,6 @@ def create_implicit_structured_mesh(geomodel_result: StructuralModelResults, ext
         nodes=points,
         elements=cells,
         cell_data=cell_data,
-        point_sets=point_sets
+        point_sets=point_sets,
+        mesh_type=MeshType.IMPLICIT,
     )

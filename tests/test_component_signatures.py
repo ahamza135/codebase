@@ -23,7 +23,7 @@ class TestComponentSignatures(unittest.TestCase):
     """
 
     @classmethod
-    def setup_class(cls):
+    def setUpClass(cls):
         from pathlib import Path
 
         core = Path("core")
@@ -42,6 +42,18 @@ class TestComponentSignatures(unittest.TestCase):
         codebase_folder = core.parent.resolve()
         cls.py_files = [".".join(py_file.relative_to(codebase_folder).parts)[:-3] for py_file in
                         components_folder.rglob("*.py") if py_file.stem != "__init__"]
+        # py_api_wbgeo.smartcontrols decorates its own types (e.g. CtrlGroup)
+        # with @wbgeo_type at import time -- if anything (e.g. a test file
+        # importing a *_workbench_components.py module during collection)
+        # imports it before this mock instance is set, CtrlGroup stays a
+        # plain undecorated class for the rest of the process (module
+        # imports are cached), and every SmartInput helper component
+        # returning CtrlGroup then fails this test's return-type check for a
+        # reason that has nothing to do with that component itself. Evicting
+        # and reimporting it here (same save/evict/restore treatment as
+        # cls.py_files below) makes this test's outcome independent of
+        # collection/import order.
+        cls.py_files.append("py_api_wbgeo.smartcontrols")
         # Save original module objects before evicting them, so teardown can restore
         # them and any already-imported function references remain valid.
         cls._saved_modules = {
@@ -70,7 +82,7 @@ class TestComponentSignatures(unittest.TestCase):
         print("with", cls.py_files)
 
     @classmethod
-    def teardown_class(cls):
+    def tearDownClass(cls):
         # Unload the mock-reloaded modules and reset the backend instance
         nodesapi.set_instance(None)
         for py_file in cls.py_files:
@@ -102,6 +114,20 @@ class TestComponentSignatures(unittest.TestCase):
         finally:
           if MockBackendInstance.errors:
             raise AssertionError("Failures occurred: \n" + '\n'.join([str(e) for e in  MockBackendInstance.errors]))
+
+
+# typing.Union[A, B] / typing.Optional[A] have the origin typing.Union, PEP 604 unions (A | B) types.UnionType
+UNION_ORIGINS = (typing.Union, types.UnionType)
+
+
+def union_members(t):
+    """The members of a union without NoneType (nested unions flattened, duplicates removed)"""
+    members = []
+    for a in typing.get_args(t):
+        for m in (union_members(a) if typing.get_origin(a) in UNION_ORIGINS else [a]):
+            if m is not types.NoneType and m not in members:
+                members.append(m)
+    return members
 
 
 def get_location(x):
@@ -176,26 +202,65 @@ class MockBackendInstance:
                     is_visualizer = True
                     f = args[0]
             sig = signature(f)
-            if sig.return_annotation == Signature.empty:
+
+            def is_geo_type(rt) -> bool:
+                if hasattr(rt, '__wbgeo_type_metadata__'):  # decorated (real pyrunner form)
+                    return True
+                # annotated & decorated with geo comp
+                return hasattr(rt, '__metadata__') and gwt_ast(rt.__metadata__) is not None
+
+            def check_return(rt, label):
+                if typing.get_origin(rt) in UNION_ORIGINS:
+                    members = union_members(rt)
+                    if len(members) == 1:  # Optional[T] / T | None / Union[None, T] is handled as T
+                        return check_return(members[0], label)
+                    MockBackendInstance.errors.append(ValueError(
+                        "GeoComponent `{fname}`: {label} is the union `{t}`, but unions are only supported for "
+                        "inputs {floc}".format(fname=f.__name__, label=label, t=str(rt), floc=get_location(f))))
+                    return
+                if rt in [str, bool, int, float] or is_geo_type(rt):
+                  return
+                MockBackendInstance.errors.append(ValueError(
+                    "GeoComponent `{fname}` must return a built-in type or a geo type (@wbgeo_type / AnnotatedScriptType), "
+                    "instead {label} is `{t}`, {typel} / {floc}".format(
+                        fname=f.__name__, label=label, t=str(rt), typel=get_location(rt), floc=get_location(f))))
+
+            rt = sig.return_annotation
+            return_name = params.get("return_name")
+            if rt == Signature.empty:
                 if not is_visualizer:
                   MockBackendInstance.errors.append(ValueError(
                         "@GeoComponent `{fname}` requires a declared return type, e.g. @GeoComponent def {fname}() -> str: \n{floc}".format(
                             fname=str(f.__name__), floc=get_location(f))))
-            elif sig.return_annotation in [str, bool, int, float]:
-                pass
-            elif not hasattr(sig.return_annotation, '__metadata__'):
-              MockBackendInstance.errors.append(ValueError(
-                    "GeoComponent `{fname}` must return a built-in type or a type annotated with AnnotatedScriptType, instead it returned `{t}`, {typel} / {floc}".format(
-                        fname=f.__name__,t=str(sig.return_annotation), typel=get_location(sig.return_annotation),
-                        floc=get_location(f))))
-            else:
-                ret_v = gwt_ast(sig.return_annotation.__metadata__)
-
-                if ret_v is None:
-                  MockBackendInstance.errors.append(ValueError(
-                        "Unsupported return type " + sig.return_annotation + str(sig) + get_location(f)))
+            elif not is_geo_type(rt) and typing.get_origin(rt) is tuple:  # bare tuple => multiple outputs
+                t_args = typing.get_args(rt)
+                if is_visualizer:
+                    MockBackendInstance.errors.append(ValueError(
+                        "Visualizer `{fname}` must not define a return type {floc}".format(
+                            fname=f.__name__, floc=get_location(f))))
+                elif len(t_args) == 0 or (len(t_args) == 2 and t_args[1] is Ellipsis):
+                    MockBackendInstance.errors.append(ValueError(
+                        "`{fname}`: Tuple returns must have a fixed length, e.g. Tuple[A, B], instead it returned `{t}` {floc}".format(
+                            fname=f.__name__, t=str(rt), floc=get_location(f))))
                 else:
-                    pass
+                    for idx, a in enumerate(t_args):
+                        check_return(a, f"output {idx}")
+                    if return_name is not None:
+                        names = [s.strip() for s in return_name.split(',')]
+                        if len(names) not in (1, len(t_args)):
+                            MockBackendInstance.errors.append(ValueError(
+                                "`{fname}`: return_name '{rn}' names {k} outputs, but the Tuple has {n} {floc}".format(
+                                    fname=f.__name__, rn=return_name, k=len(names), n=len(t_args), floc=get_location(f))))
+                        if any(n == '' for n in names) or len(set(names)) != len(names):
+                            MockBackendInstance.errors.append(ValueError(
+                                "`{fname}`: return_name '{rn}' entries must be non-empty and unique {floc}".format(
+                                    fname=f.__name__, rn=return_name, floc=get_location(f))))
+            else:
+                check_return(rt, "the return type")
+                if return_name is not None and ',' in return_name:
+                    MockBackendInstance.errors.append(ValueError(
+                        "`{fname}`: return_name '{rn}' contains ',' but the return type is not a Tuple[...] {floc}".format(
+                            fname=f.__name__, rn=return_name, floc=get_location(f))))
 
             # check against duplicate identifiers
             if params["identifier"] in MockBackendInstance.registered_components:
@@ -218,10 +283,18 @@ class MockBackendInstance:
                         "Parameter `{param}` of `{fname}` must be annotated, e.g. `{param}: str` or `{param}: str = 1` \n {loc}".format(
                             param=param, loc=get_location(t), fname=f.__name__)))
                 if not hasattr(t, '__metadata__') or gwt_ast(t.__metadata__) is None:
-                    if origin is typing.Union:
-                        u_args = typing.get_args(t)
-                        if len(u_args) == 2 and u_args[1] == types.NoneType:
-                            return get_type_from_param(u_args[0], param, loc, is_vis)
+                    if origin in UNION_ORIGINS:
+                        # Union[A, B] / A | B (Optional[T] = Union[T, None]): every member must be a valid input type
+                        members = union_members(t)
+                        if len(members) == 0:
+                            MockBackendInstance.errors.append(ValueError(
+                                "@GeoComponent parameter `{param}` of `{fname}` must not be only None {loc}".format(
+                                    param=param, fname=f.__name__, loc=get_location(loc))))
+                        if len(members) == 1:
+                            return get_type_from_param(members[0], param, loc, is_vis)
+                        for m in members:
+                            # an InspectorHelper or a smart input must not be part of a union (is_vis=False)
+                            get_type_from_param(m, param, loc, False)
                     elif t in [str, bool, int, float]:
                         pass
                     elif is_vis and str(t) == '<class \'py_api_wbgeo.nodesapi.InspectorHelper\'>':

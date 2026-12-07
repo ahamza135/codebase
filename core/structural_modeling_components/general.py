@@ -31,7 +31,8 @@ from typing import (
     TypeAlias,
     cast,
     Callable,
-    Any
+    Any,
+    NamedTuple,
 )
 
 import matplotlib.pyplot as plt
@@ -39,11 +40,22 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 from matplotlib.colors import to_hex
+from scipy.ndimage import binary_dilation
 
 from core.object_components import InputData_StructuralElements, StructuralModelResults, FaultModelResults
-from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
+from core.structural_modeling_components.general_faults import check_fault_model_not_crosscutting
+from core.structural_modeling_components.structural_objects.grids.grid_classes import (
+    ModelGrid,
+    OctreeGrid,
+    RegularGrid,
+)
 from core.structural_modeling_components.structural_modeling_utility.surface_mesh_extraction import (
     marching_cubes_per_element, marching_cubes)
+from core.structural_modeling_components.general_octree import (
+    _domain_ids as _octree_domain_ids,
+    _point_domains as _octree_point_domains,
+    compute_structural_model_octree,
+)
 
 from core.structural_modeling_components.structural_objects.structural_objects import (
     StructuralFrame,
@@ -57,14 +69,18 @@ from core.structural_modeling_components.structural_objects.structural_objects i
 
 logger = logging.getLogger(__name__)
 
+from core.structural_modeling_components.interpolator_functions.minimum_data import add_phantom_element
 from core.structural_modeling_components.interpolator_functions.ordinary_kriging import (
     interpolate_group_ordinary_kriging,
+    ok_input_problem,
 )
 from core.structural_modeling_components.interpolator_functions.radial_basis_function import (
     interpolate_group_radial_basis_function,
+    rbf_input_problem,
 )
 from core.structural_modeling_components.interpolator_functions.universal_cokriging import (
     interpolate_group_universal_cokriging,
+    uck_input_problem,
 )
 from core.structural_modeling_components.interpolator_functions.geoinr import (
     interpolate_group_geo_inr,
@@ -76,8 +92,10 @@ from core.structural_modeling_components.interpolator_functions.piecewise_linear
     interpolate_group_piecewise_linear,
 )
 from core.structural_modeling_components.interpolator_functions.universal_kriging import (
-    interpolate_group_universal_kriging
+    interpolate_group_universal_kriging,
+    uk_input_problem,
 )
+from core.structural_modeling_components.interpolator_functions.fitted_field import snap_to_isovalues
 
 # -----------------------------------------------------------------------------
 # Constants
@@ -86,6 +104,16 @@ from core.structural_modeling_components.interpolator_functions.universal_krigin
 # Extended scalar fields are evaluated on a larger grid so that marching-cubes
 # surfaces naturally cross the model bounding box — required for GMSH fragment.
 _SURFACE_PADDING_CELLS: int = 2
+
+# Extra cells around each fault-domain component's bounding box when it is
+# interpolated, so the component's field also exists just across its faults.
+# The extended masked meshes use this to overshoot the fault (see below).
+_COMPONENT_MARGIN_CELLS: int = 2
+
+# Number of cells by which extended masked meshes overshoot fault-domain
+# boundaries and unconformities, so they reliably intersect the fault and
+# unconformity surfaces in GMSH fragmentation. Must be < _COMPONENT_MARGIN_CELLS.
+_EXTENDED_MASKED_OVERSHOOT_CELLS: int = 1
 
 # -----------------------------------------------------------------------------
 # Typing helpers
@@ -96,6 +124,28 @@ BoolArray: TypeAlias = npt.NDArray[np.bool_]
 
 Extent6: TypeAlias = Tuple[float, float, float, float, float, float]
 BBox6: TypeAlias = Tuple[int, int, int, int, int, int]  # (kx0, kx1, ky0, ky1, kz0, kz1) in XYZ index space
+
+
+class ComponentScalarField(NamedTuple):
+    """Scalar field of one group, interpolated for one connected component of fault domains.
+
+    Attributes
+    ----------
+    domain_ids : tuple of int
+        Fault-domain IDs that are merged into this component for the group.
+    bbox : BBox6
+        Index range ``(kx0, kx1, ky0, ky1, kz0, kz1)`` (inclusive) of ``field`` in the
+        padded grid.
+    field : np.ndarray
+        Scalar field (XYZ) on the ``bbox`` part of the padded grid. Unlike the
+        group's ``extended_scalar_field``, it is not cut at the component's domains.
+    scalar_values : dict of str to float
+        Scalar value of each element of the group in this component's field.
+    """
+    domain_ids: Tuple[int, ...]
+    bbox: BBox6
+    field: FloatArray
+    scalar_values: Dict[str, float]
 
 
 class DomainMapProvider(Protocol):
@@ -112,7 +162,7 @@ class DomainMapProvider(Protocol):
 # Methods that require orientation data to produce any result.
 _INTERPOLATORS_REQUIRING_ORIENTATIONS: frozenset[InterpolationMethod] = frozenset({
     InterpolationMethod.FINITE_DIFFERENCES,
-    # InterpolationMethod.PIECEWISE_LINEAR,  # excluded pending parameter tuning
+    InterpolationMethod.PIECEWISE_LINEAR,
     InterpolationMethod.UNIVERSAL_COKRIGING,
     InterpolationMethod.GEOINR,
 })
@@ -123,9 +173,44 @@ interpolate_dispatch: dict[InterpolationMethod, Callable[..., Any]] = {
     InterpolationMethod.UNIVERSAL_COKRIGING: interpolate_group_universal_cokriging,
     InterpolationMethod.GEOINR: interpolate_group_geo_inr,
     InterpolationMethod.FINITE_DIFFERENCES: interpolate_group_finite_differences,
-    # InterpolationMethod.PIECEWISE_LINEAR: interpolate_group_piecewise_linear,  # excluded pending parameter tuning
+    InterpolationMethod.PIECEWISE_LINEAR: interpolate_group_piecewise_linear,
     InterpolationMethod.UNIVERSAL_KRIGING: interpolate_group_universal_kriging,
 }
+
+
+_MINIMUM_DATA_METHOD_LABELS: dict[InterpolationMethod, str] = {
+    InterpolationMethod.RADIAL_BASIS_FUNCTION: "Radial Basis Function",
+    InterpolationMethod.ORDINARY_KRIGING: "Ordinary Kriging",
+    InterpolationMethod.UNIVERSAL_KRIGING: "Universal Kriging",
+    InterpolationMethod.UNIVERSAL_COKRIGING: "Universal Co-Kriging",
+}
+
+
+def _minimum_data_problem_for_component(group: StructuralGroup, surface_points: pd.DataFrame) -> Optional[str]:
+    """Minimum surface-point check for one group in one domain component (RBF, OK, UK, UCK).
+
+    Uses the same points as the interpolator, including the phantom copies for a
+    single-element group (RBF, OK, UK). Returns None for the other methods.
+    Orientations are checked separately.
+    """
+    method = group.interpolation_method
+    if method not in _MINIMUM_DATA_METHOD_LABELS:
+        return None
+
+    if method == InterpolationMethod.UNIVERSAL_COKRIGING:
+        problem = uck_input_problem(surface_points, [e.name for e in group.structural_elements])
+    else:
+        if len(group.structural_elements) == 1:
+            surface_points, _ = add_phantom_element(surface_points)
+        points = surface_points[["X", "Y", "Z"]].to_numpy(dtype=float)
+        if method == InterpolationMethod.RADIAL_BASIS_FUNCTION:
+            params = group.get_interpolation_params()
+            problem = rbf_input_problem(points, kernel=params.kernel, neighbors=params.neighbors)
+        elif method == InterpolationMethod.ORDINARY_KRIGING:
+            problem = ok_input_problem(points)
+        else:
+            problem = uk_input_problem(points)
+    return None if problem is None else f"{_MINIMUM_DATA_METHOD_LABELS[method]}: {problem}"
 
 
 def validate_interpolation_inputs(
@@ -146,20 +231,32 @@ def validate_interpolation_inputs(
         A single error listing ALL detected issues so the user can fix them
         together rather than discovering them one by one.
     """
-    domain_map: IntArray = (
-        fault_frame.domain_map
-        if fault_frame is not None
-        else np.zeros(frame.grid.resolution, dtype=int)
-    )
-    domain_ids: IntArray = np.unique(domain_map)
-    multi_domain = len(domain_ids) > 1
+    if isinstance(frame.grid, OctreeGrid):
+        # Fault domains of an octree are stored per fault-model cell: same assignment as
+        # the octree pipeline (the cell containing a point; nearest boundary cell outside).
+        domain_ids: IntArray = _octree_domain_ids(frame)
 
-    sp_in_domain = assign_domain_ids_to_points(frame.grid, domain_map, frame.surface_points)
-    ori_in_domain = (
-        assign_domain_ids_to_points(frame.grid, domain_map, frame.orientations)
-        if frame.orientations is not None
-        else None
-    )
+        def _with_domains(points: pd.DataFrame) -> pd.DataFrame:
+            xyz = points[["X", "Y", "Z"]].to_numpy(dtype=np.float64)
+            return points.assign(domain_id=_octree_point_domains(frame, xyz))
+
+        sp_in_domain = _with_domains(frame.surface_points)
+        ori_in_domain = _with_domains(frame.orientations) if frame.orientations is not None else None
+    else:
+        domain_map: IntArray = (
+            fault_frame.domain_map
+            if fault_frame is not None
+            else np.zeros(frame.grid.resolution, dtype=np.int32)
+        )
+        domain_ids = np.unique(domain_map)
+
+        sp_in_domain = assign_domain_ids_to_points(frame.grid, domain_map, frame.surface_points)
+        ori_in_domain = (
+            assign_domain_ids_to_points(frame.grid, domain_map, frame.orientations)
+            if frame.orientations is not None
+            else None
+        )
+    multi_domain = len(domain_ids) > 1
 
     violations: list[str] = []
 
@@ -214,6 +311,10 @@ def validate_interpolation_inputs(
             prefix = f"Group '{group.name}' ({comp_label})"
 
             # --- per-interpolator requirements ---
+            problem = _minimum_data_problem_for_component(group, sp_filtered)
+            if problem is not None:
+                violations.append(f"{prefix}: {problem}")
+
             if method in _INTERPOLATORS_REQUIRING_ORIENTATIONS:
                 if ori_filtered is None:
                     violations.append(
@@ -234,7 +335,7 @@ def run_interpolation_with_fault_domains(
         fault_frame: FaultFrame | None,
         *,
         crop_to_domain: bool = True,
-) -> None:
+) -> Dict[str, list[ComponentScalarField]]:
     """
     Interpolate structural groups inside fault domains, respecting fault activity.
 
@@ -249,7 +350,15 @@ def run_interpolation_with_fault_domains(
         Provider of a 3D ``domain_map`` with integer domain identifiers.
         When no faults exist, callers may pass an object that only exposes ``domain_map``.
     crop_to_domain : bool, default True
-        Crop computation to minimal bounding box for speed.
+        Crop computation to the component's bounding box (plus
+        ``_COMPONENT_MARGIN_CELLS``) for speed.
+
+    Returns
+    -------
+    dict of str to list of ComponentScalarField
+        Per group name, the scalar field of every interpolated component, before
+        the components are combined into the group's scalar field. Used for the
+        extended masked meshes in :func:`extract_all_meshes_per_domain`.
     """
     p = _SURFACE_PADDING_CELLS
     padded_grid = _build_padded_grid(frame.grid, p)
@@ -257,7 +366,7 @@ def run_interpolation_with_fault_domains(
     domain_map: IntArray = (
         fault_frame.domain_map
         if fault_frame is not None
-        else np.zeros(frame.grid.resolution, dtype=int)
+        else np.zeros(frame.grid.resolution, dtype=np.int32)
     )
     # Pad the domain map with boundary values so interpolations on the padded grid
     # see the correct domain IDs in the extended margin cells.
@@ -275,8 +384,11 @@ def run_interpolation_with_fault_domains(
         else None
     )
 
+    component_fields: Dict[str, list[ComponentScalarField]] = {}
+
     for group_idx, group in enumerate(frame.structural_groups):
         group_formations = [e.name for e in group.structural_elements]
+        component_fields[group.name] = []
 
         # Determine which domains are effectively merged for this group (fault activity).
         # If we do not have a real FaultFrame (or fault_activity is unavailable), treat all domains as connected.
@@ -333,7 +445,11 @@ def run_interpolation_with_fault_domains(
                 ys = np.where(comp_mask.any(axis=(0, 2)))[0]
                 zs = np.where(comp_mask.any(axis=(0, 1)))[0]
                 if xs.size and ys.size and zs.size:
-                    bbox = (int(xs[0]), int(xs[-1]), int(ys[0]), int(ys[-1]), int(zs[0]), int(zs[-1]))
+                    m = _COMPONENT_MARGIN_CELLS
+                    nx, ny, nz = padded_domain_map.shape
+                    bbox = (max(int(xs[0]) - m, 0), min(int(xs[-1]) + m, nx - 1),
+                            max(int(ys[0]) - m, 0), min(int(ys[-1]) + m, ny - 1),
+                            max(int(zs[0]) - m, 0), min(int(zs[-1]) + m, nz - 1))
                     use_grid = build_subgrid_from_bbox(padded_grid, bbox)
 
             # Pick interpolator
@@ -351,6 +467,8 @@ def run_interpolation_with_fault_domains(
 
             # Preserve existing behavior: transpose to expected axis order
             scalar_field_sub = scalar_field_sub.transpose(2, 1, 0)
+            # Values within rounding of an isovalue become it, as on the octree.
+            scalar_field_sub = snap_to_isovalues(scalar_field_sub, scalar_values.values())
 
             # Place result into the padded accumulator
             if bbox is not None and len(domain_ids) > 1:
@@ -362,6 +480,14 @@ def run_interpolation_with_fault_domains(
 
             comp_vox_mask = np.isin(padded_domain_map, comp_ids_arr)
             padded_acc = np.where(comp_vox_mask, padded_field, padded_acc)
+
+            full_bbox: BBox6 = (0, padded_acc.shape[0] - 1, 0, padded_acc.shape[1] - 1, 0, padded_acc.shape[2] - 1)
+            component_fields[group.name].append(ComponentScalarField(
+                domain_ids=tuple(int(d) for d in comp_ids_arr),
+                bbox=bbox if bbox is not None and len(domain_ids) > 1 else full_bbox,
+                field=scalar_field_sub,
+                scalar_values={name: float(v) for name, v in scalar_values.items()},
+            ))
 
             # Store scalar values per element
             for elem in group.structural_elements:
@@ -375,6 +501,8 @@ def run_interpolation_with_fault_domains(
         group.extended_scalar_field = padded_acc
         group.scalar_field = padded_acc[p:-p, p:-p, p:-p]
 
+    return component_fields
+
 
 # --- 2) Age masks per domain --------------------------------------------------
 
@@ -387,7 +515,7 @@ def set_scalar_masks_per_domain(frame: StructuralFrame) -> None:
     """
     ff = frame.fault_frame
     domain_map: IntArray = (
-        ff.domain_map if ff is not None else np.zeros(frame.grid.resolution, dtype=int)
+        ff.domain_map if ff is not None else np.zeros(frame.grid.resolution, dtype=np.int32)
     )
     domain_ids: IntArray = np.unique(domain_map)
 
@@ -419,27 +547,35 @@ def set_scalar_masks_per_domain(frame: StructuralFrame) -> None:
         if ff is not None:
             combined_mask = np.zeros_like(mask, dtype=bool)
             for d in domain_ids:
-                # Check if this domain is active for this group
-                domain_ok = False
-                for fault in ff.fault_elements:
-                    youngest_idx = frame.fault_activity[fault.name]
-                    if group_idx < youngest_idx:
-                        continue
-                    if d in fault.separated_domains_flat():
-                        domain_ok = True
-                        break
-
-                # Groups unaffected by any fault in this domain are allowed
-                if not domain_ok and all(group_idx < frame.fault_activity[f.name] for f in ff.fault_elements):
-                    domain_ok = True
-
-                if domain_ok:
+                if domain_is_active_for_group(ff, frame.fault_activity, group_idx, int(d)):
                     combined_mask[domain_map == d] = mask[domain_map == d]
 
             mask = combined_mask
 
         # Store the final mask
         group.set_mask(mask)
+
+
+def domain_is_active_for_group(
+        fault_frame: FaultFrame,
+        fault_activity: dict[str, int],
+        group_idx: int,
+        domain_id: int,
+) -> bool:
+    """
+    Whether a group's age mask is kept in a fault domain.
+
+    True if a fault that affects the group separates the domain, or if no fault
+    affects the group at all. ``fault_activity[fault.name]`` is the youngest
+    affected group index; a fault affects the group iff ``group_idx >= it``.
+    """
+    for fault in fault_frame.fault_elements:
+        if group_idx < fault_activity[fault.name]:
+            continue
+        if domain_id in fault.separated_domains_flat():
+            return True
+    # Groups unaffected by any fault are allowed everywhere
+    return all(group_idx < fault_activity[f.name] for f in fault_frame.fault_elements)
 
 
 # --- 3) Combine all domains to final lithology block --------------------------
@@ -463,7 +599,7 @@ def compute_lithology_block_with_domains(frame: StructuralFrame) -> np.ndarray:
         Final lithology volume (integer IDs) with shape ``frame.grid.resolution``.
     """
     shape = tuple(map(int, frame.grid.resolution))  # (X,Y,Z)
-    final_lith = np.zeros(shape, dtype=int)
+    final_lith = np.zeros(shape, dtype=np.int32)
 
     # Assign stable global IDs to elements if not already set
     current_id = 1
@@ -479,7 +615,7 @@ def compute_lithology_block_with_domains(frame: StructuralFrame) -> np.ndarray:
         domain_map = ff.domain_map
         domain_ids = np.unique(domain_map)
     else:
-        domain_map = np.zeros(shape, dtype=int)
+        domain_map = np.zeros(shape, dtype=np.int32)
         domain_ids = [0]
 
     # Process groups from oldest -> youngest so younger overwrites older
@@ -510,7 +646,7 @@ def compute_lithology_block_with_domains(frame: StructuralFrame) -> np.ndarray:
             comp_ids_arr = np.array(sorted(comp_ids), dtype=int)
             comp_mask = np.isin(domain_map, comp_ids_arr)
 
-            group_block = np.zeros(shape, dtype=int)
+            group_block = np.zeros(shape, dtype=np.int32)
 
             # Fill elements oldest -> the youngest inside the group
             for elem in group.structural_elements:
@@ -533,24 +669,86 @@ def compute_lithology_block_with_domains(frame: StructuralFrame) -> np.ndarray:
 # --- 4) Extract per-domain “masked” meshes for each element -------------------
 
 
-def extract_all_meshes_per_domain(frame: StructuralFrame) -> None:
+def _below_younger_groups_padded(frame: StructuralFrame, group_idx: int) -> Optional[BoolArray]:
+    """
+    Region of the padded grid below the base of every group younger than ``group_idx``.
+
+    The base of a group is where its extended scalar field reaches the scalar value of
+    its oldest element (the same rule as the group masks). Groups are ordered youngest
+    first. Returns None if no younger group has an extended scalar field.
+    """
+    region: Optional[BoolArray] = None
+    for younger in frame.structural_groups[:group_idx]:
+        esf = younger.extended_scalar_field
+        sval = younger.structural_elements[-1].get_scalar_value() if younger.structural_elements else None
+        if esf is None or sval is None:
+            continue
+        below = ~(esf >= sval)
+        region = below if region is None else region & below
+    return region
+
+
+def _keep_faces_in_mask(
+        vertices: np.ndarray,
+        faces: np.ndarray,
+        mask: BoolArray,
+        extent: Extent6,
+        spacing: Tuple[float, float, float],
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Keep the triangles of every marching-cubes cube that touches a True cell of ``mask``.
+
+    ``mask`` is cell-centred on ``extent`` (the same convention as the scalar fields).
+    A marching-cubes cube spans the cell centres ``i..i+1`` along each axis and is kept
+    when any of its 8 corner cells is True, so the triangles of a cube are kept or
+    dropped together and the cut follows cube boundaries. Unlike the ``mask`` argument
+    of marching cubes, which drops every cube touching a False cell, this keeps the
+    surface up to and slightly beyond the mask boundary.
+    """
+    if len(faces) == 0:
+        return vertices, faces
+    nx, ny, nz = mask.shape
+    touches = np.zeros((max(nx - 1, 1), max(ny - 1, 1), max(nz - 1, 1)), dtype=bool)
+    for a, b, c in itertools.product((0, 1), repeat=3):
+        touches |= mask[a:a + nx - 1 or None, b:b + ny - 1 or None, c:c + nz - 1 or None]
+    centroids = vertices[faces].mean(axis=1)
+    first_centre = np.array(extent[::2]) + np.array(spacing) / 2
+    cube = np.floor((centroids - first_centre) / np.array(spacing)).astype(int)
+    cube = np.clip(cube, 0, np.array(touches.shape) - 1)
+    kept = faces[touches[cube[:, 0], cube[:, 1], cube[:, 2]]]
+    used, new_faces = np.unique(kept, return_inverse=True)
+    return vertices[used], new_faces.reshape(-1, 3)
+
+
+def extract_all_meshes_per_domain(
+        frame: StructuralFrame,
+        component_fields: Optional[Dict[str, list[ComponentScalarField]]] = None,
+) -> None:
     """
     Extract and store per-domain masked and unmasked surface meshes for every element.
 
     Masked meshes stop at unconformities and domain boundaries.
     Unmasked meshes go through unconformities.
     Combined meshes come from the final lithology block.
+    Extended meshes come from the padded scalar field and cross the model box.
+    Extended masked meshes are one piece per fault-domain component, each from that
+    component's own scalar field, cut at its faults and at unconformities with an
+    overshoot of ``_EXTENDED_MASKED_OVERSHOOT_CELLS``, and crossing the model box.
+    They are only extracted when ``component_fields`` is given.
 
     Parameters
     ----------
     frame : StructuralFrame
         Frame with groups/elements and per-domain values.
+    component_fields : dict of str to list of ComponentScalarField, optional
+        Per-component scalar fields as returned by
+        :func:`run_interpolation_with_fault_domains`.
     """
     # Use the fault frame stored inside the structural frame
     fault_frame = frame.fault_frame
     if fault_frame is None:
         domain_ids = [0]
-        dom_map = np.zeros(tuple(frame.grid.resolution), dtype=int)
+        dom_map = np.zeros(tuple(frame.grid.resolution), dtype=np.int32)
     else:
         dom_map = fault_frame.domain_map
         domain_ids = np.unique(dom_map)
@@ -656,6 +854,51 @@ def extract_all_meshes_per_domain(frame: StructuralFrame) -> None:
             )
             elem.set_mesh(GeoMeshType.EXTENDED, verts, faces)
 
+    # ---- extended masked meshes (per-component scalar fields) ----
+    # One piece per element and fault-domain component, from the component's own
+    # field, so the pieces on both sides of a fault never have to be cut apart.
+    # Each piece is kept inside its domains and below the base of all younger
+    # groups, both grown by the overshoot so it reliably crosses the fault and
+    # the unconformity.
+    if component_fields is not None:
+        p = _SURFACE_PADDING_CELLS
+        o = _EXTENDED_MASKED_OVERSHOOT_CELLS
+        dx, dy, dz = frame.grid.spacing
+        x0, _, y0, _, z0, _ = frame.grid.extent
+        padded_dom_map = np.pad(np.asarray(dom_map), p, mode="edge")
+        for group_idx, group in enumerate(frame.structural_groups):
+            below_younger = _below_younger_groups_padded(frame, group_idx)
+            keep_age = (binary_dilation(below_younger, iterations=o) if below_younger is not None
+                        else np.ones(padded_dom_map.shape, dtype=bool))
+            pieces: Dict[str, Tuple[list[np.ndarray], list[np.ndarray]]] = {
+                elem.name: ([], []) for elem in group.structural_elements
+            }
+            for comp in component_fields.get(group.name, []):
+                kx0, kx1, ky0, ky1, kz0, kz1 = comp.bbox
+                sub = np.s_[kx0:kx1 + 1, ky0:ky1 + 1, kz0:kz1 + 1]
+                in_domain = np.isin(padded_dom_map, comp.domain_ids)
+                mc_mask = (binary_dilation(in_domain, iterations=o) & keep_age)[sub]
+                sub_extent: Extent6 = (
+                    x0 + (kx0 - p) * dx, x0 + (kx1 + 1 - p) * dx,
+                    y0 + (ky0 - p) * dy, y0 + (ky1 + 1 - p) * dy,
+                    z0 + (kz0 - p) * dz, z0 + (kz1 + 1 - p) * dz,
+                )
+                for elem in group.structural_elements:
+                    sval = comp.scalar_values.get(elem.name)
+                    if sval is None or not mc_mask.any():
+                        continue
+                    verts, faces = marching_cubes_per_element(comp.field, sval, frame.grid.spacing, sub_extent,
+                                                              mask=None)
+                    verts, faces = _keep_faces_in_mask(verts, faces, mc_mask, sub_extent, frame.grid.spacing)
+                    pieces[elem.name][0].append(verts)
+                    pieces[elem.name][1].append(faces)
+            for elem in group.structural_elements:
+                verts_list, faces_list = pieces[elem.name]
+                if not verts_list:
+                    verts_list, faces_list = [np.empty((0, 3))], [np.empty((0, 3), dtype=int)]
+                combined_vertices, combined_faces = combine_meshes(verts_list, faces_list)
+                elem.set_mesh(GeoMeshType.EXTENDED_MASKED, combined_vertices, combined_faces)
+
     # ---- combined meshes from lithology block ----
     lith_block = frame.get_LithBlock()
     if lith_block is None:
@@ -703,17 +946,16 @@ def extract_all_meshes_per_domain(frame: StructuralFrame) -> None:
                 x0, x1, y0, y1, z0, z1 = frame.grid.extent
                 p = _SURFACE_PADDING_CELLS
                 padded_extent = (x0 - p*dx, x1 + p*dx, y0 - p*dy, y1 + p*dy, z0 - p*dz, z1 + p*dz)
-                # Derive the padded age mask from the group's extended scalar field so the
-                # mask boundary follows the actual scalar field extrapolation rather than
-                # being artificially forced to True at the border.
-                if index >= 0:
-                    grp = frame.structural_groups[index]
-                    esf = grp.extended_scalar_field
-                    sval_pad = grp.structural_elements[-1].get_scalar_value()
-                    if esf is not None and sval_pad is not None:
-                        padded_mask = ~(esf >= sval_pad)
-                    else:
-                        padded_mask = np.pad(mc_fault_mask, p, mode='edge')
+                # Derive the padded age mask from the younger groups' extended scalar fields
+                # so the mask boundary follows the actual scalar field extrapolation rather
+                # than being artificially forced to True at the border. Like the extended
+                # masked meshes of the elements, the fault overshoots the unconformity so
+                # it reliably intersects it.
+                below_younger = _below_younger_groups_padded(frame, index + 1)
+                if below_younger is not None:
+                    padded_mask = binary_dilation(below_younger, iterations=_EXTENDED_MASKED_OVERSHOOT_CELLS)
+                elif index >= 0:
+                    padded_mask = np.pad(mc_fault_mask, p, mode='edge')
                 else:
                     padded_mask = np.ones(fault.extended_scalar_field.shape, dtype=bool)
                 verts_ext, faces_ext = marching_cubes_per_element(
@@ -721,8 +963,10 @@ def extract_all_meshes_per_domain(frame: StructuralFrame) -> None:
                     fault.scalar_value,
                     frame.grid.spacing,
                     padded_extent,
-                    mask=padded_mask,
+                    mask=None,
                 )
+                verts_ext, faces_ext = _keep_faces_in_mask(verts_ext, faces_ext, padded_mask, padded_extent,
+                                                           frame.grid.spacing)
                 fault.set_mesh(FaultMeshType.EXTENDED_MASKED, verts_ext, faces_ext)
 
 
@@ -762,12 +1006,18 @@ def compute_structural_model(
         Results object containing the updated (deepcopied) structural frame with
         scalar fields, masks, and meshes.
     """
+    if isinstance(frame.grid, OctreeGrid):
+        # Separate octree path; the regular-grid pipeline below stays as it is.
+        logger.info("Validating interpolation inputs ...")
+        validate_interpolation_inputs(frame=frame, fault_frame=frame.fault_frame)
+        return compute_structural_model_octree(frame, extract_meshes=extract_meshes)
+
     # Prepare domain map (supports "no faults" case).
     # NOTE: We intentionally create a minimal provider when no fault_frame exists.
     ff: FaultFrame | None = frame.fault_frame
 
     if ff is None:
-        dom_map = np.zeros(tuple(map(int, frame.grid.resolution)), dtype=int)
+        dom_map = np.zeros(tuple(map(int, frame.grid.resolution)), dtype=np.int32)
 
         class _TmpFF:
             domain_map = dom_map
@@ -783,7 +1033,7 @@ def compute_structural_model(
 
     # 1) per-domain interpolation, store results into per-domain slots
     logger.info("Interpolation per domain ...")
-    run_interpolation_with_fault_domains(
+    component_fields = run_interpolation_with_fault_domains(
         frame=frame,
         fault_frame=ff,
     )
@@ -799,7 +1049,7 @@ def compute_structural_model(
     # 4) per-domain meshes (optional)
     if extract_meshes:
         logger.info("Extracting per-domain masked meshes ...")
-        extract_all_meshes_per_domain(frame=frame)
+        extract_all_meshes_per_domain(frame=frame, component_fields=component_fields)
 
     logger.info("Pipeline complete.")
 
@@ -932,7 +1182,7 @@ def generate_grouped_colors_per_element(
 
 def build_structural_frame(
         input_data_elements: InputData_StructuralElements,
-        grid: RegularGrid,
+        grid: ModelGrid,
         default_interpolation: InterpolationMethod = InterpolationMethod.RADIAL_BASIS_FUNCTION,
         fault_model_results: Optional[FaultModelResults] = None,
 ) -> StructuralFrame:
@@ -943,7 +1193,7 @@ def build_structural_frame(
     ----------
     input_data_elements : InputData_StructuralElements
         Input data containing mapping, surface points, and optional orientations.
-    grid : RegularGrid
+    grid : RegularGrid or OctreeGrid
         Model grid.
     default_interpolation : InterpolationMethod, default ``RADIAL_BASIS_FUNCTION``
         Interpolator assigned to each group (can be overridden later).
@@ -957,7 +1207,7 @@ def build_structural_frame(
     """
     # Collect input_data
     surface_points = input_data_elements.surface_points.copy()
-    if hasattr(input_data_elements, "orientations"):
+    if input_data_elements.orientations is not None:
         orientations = input_data_elements.orientations.copy()
     else:
         orientations = None
@@ -1025,7 +1275,10 @@ def build_structural_frame(
 
         group.set_interpolation_method(default_interpolation)
         group_objects.append(group)
-        group.scalar_field = np.zeros(grid.resolution, dtype=float)
+        # On an octree the cells only exist after modeling, so there is no
+        # per-cell array to initialize yet.
+        if not isinstance(grid, OctreeGrid):
+            group.scalar_field = np.zeros(grid.resolution, dtype=float)
 
     # Generate colors AFTER groups exist
     color_map = generate_grouped_colors_per_element(group_objects)
@@ -1043,7 +1296,10 @@ def build_structural_frame(
     frame.orientations = orientations
 
     if fault_model_results is not None:
-        frame.set_fault_frame(fault_model_results.fault_frame)
+        check_fault_model_not_crosscutting(fault_model_results)
+        # Attach a copy: compute_structural_model adds the masked fault meshes to
+        # the attached fault frame, which must not change the caller's fault result.
+        frame.set_fault_frame(copy.deepcopy(fault_model_results.fault_frame))
 
     return frame
 

@@ -86,16 +86,6 @@
         }
       }
     },
-    "567": {
-      "identifier": "wbgeo::meshing_load_well_from_csv",
-      "x": 350,
-      "y": 560,
-      "ports": {
-        "0": {
-          "fixed_value": "examples/synthetic_examples/model1/input_data/engineering_objects/model_1_wells.csv"
-        }
-      }
-    },
     "573": {
       "identifier": "create_unstructured_mesh_data",
       "x": 770,
@@ -105,41 +95,58 @@
           "connected_comp": 542,
           "connected_port": "structural_model"
         },
-        "1": {
-          "connected_comp": 567,
-          "connected_port": "Wells"
+        "8": {
+          "fixed_value": "50"
+        },
+        "9": {
+          "fixed_value": "5"
         }
       }
     },
     "592": {
-      "identifier": "wbgeo::sfepy_input_data",
-      "x": 910,
+      "identifier": "wbgeo::simulation_build_golem_hydrothermal_problem",
+      "x": 1100,
       "y": 200,
-      "ports": {}
+      "ports": {
+        "0": {
+          "connected_comp": 573,
+          "connected_port": "Mesh"
+        },
+        "1": {
+          "connected_comp": 542,
+          "connected_port": "structural_model"
+        },
+        "2": {
+          "smartinput_value": "{\"root.fluid.mu\": 0.001, \"root.fluid.k_fluid\": 15, \"root.fluid.density\": 2000, \"root.fluid.heat_capacity\": 1200, \"root.rock_properties.basement.name\": \"basement\", \"root.rock_properties.basement.porosity\": 0.1, \"root.rock_properties.basement.permeability\": 1e-15, \"root.rock_properties.basement.k_solid\": 50, \"root.rock_properties.basement.density\": 3000, \"root.rock_properties.basement.heat_capacity\": 1300, \"root.rock_properties.rock1.name\": \"rock1\", \"root.rock_properties.rock1.porosity\": 0.3, \"root.rock_properties.rock1.permeability\": 1e-13, \"root.rock_properties.rock1.k_solid\": 10, \"root.rock_properties.rock1.density\": 1000, \"root.rock_properties.rock1.heat_capacity\": 800, \"root.rock_properties.rock2.name\": \"rock2\", \"root.rock_properties.rock2.porosity\": 0.2, \"root.rock_properties.rock2.permeability\": 1e-14, \"root.rock_properties.rock2.k_solid\": 20, \"root.rock_properties.rock2.density\": 2000, \"root.rock_properties.rock2.heat_capacity\": 1700}",
+          "smartinput_form": "true"
+        },
+        "10": {
+          "fixed_value": "500000000000.0"
+        },
+        "11": {
+          "fixed_value": "5"
+        }
+      }
     },
     "598": {
-      "identifier": "wbgeo::simulate_with_sfepy",
-      "x": 1160,
-      "y": 50,
+      "identifier": "wbgeo::simulation_run_golem",
+      "x": 1380,
+      "y": 200,
       "ports": {
         "0": {
           "connected_comp": 592,
-          "connected_port": "sfepy_input"
-        },
-        "1": {
-          "connected_comp": 549,
-          "connected_port": "Mesh"
+          "connected_port": "golem_problem"
         }
       }
     },
     "604": {
-      "identifier": "wbgeo::load_VTK_results",
-      "x": 1440,
-      "y": 60,
+      "identifier": "wbgeo::export_simulation_results",
+      "x": 1650,
+      "y": 200,
       "ports": {
         "0": {
           "connected_comp": 598,
-          "connected_port": "Simulation"
+          "connected_port": "simulation_result"
         }
       }
     }

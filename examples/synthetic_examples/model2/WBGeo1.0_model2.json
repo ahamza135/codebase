@@ -10,7 +10,7 @@
           "fixed_value": "[0,2500,0,1000,0,1000]"
         },
         "1": {
-          "fixed_value": "[125,50,50]"
+          "fixed_value": "[100,40,40]"
         }
       }
     },
@@ -91,29 +91,6 @@
         }
       }
     },
-    "671": {
-      "identifier": "wbgeo::create_structured_mesh_data",
-      "x": 1100,
-      "y": 50,
-      "ports": {
-        "0": {
-          "connected_comp": 663,
-          "connected_port": "structural_model"
-        },
-        "1": {
-          "fixed_value": "[25,21,16,5,6]"
-        },
-        "2": {
-          "fixed_value": "0.1"
-        },
-        "3": {
-          "fixed_value": "None"
-        },
-        "4": {
-          "fixed_value": "1"
-        }
-      }
-    },
     "684": {
       "identifier": "wbgeo::create_structured_implicit_mesh_meshio",
       "x": 1102,
@@ -125,13 +102,13 @@
         }
       }
     },
-    "697": {
+    "690": {
       "identifier": "wbgeo::meshing_load_well_from_csv",
-      "x": 707,
-      "y": 533,
+      "x": 700,
+      "y": 640,
       "ports": {
         "0": {
-          "fixed_value": "examples/synthetic_examples/model2/input_data/engineering_objects/model_2_wells.csv"
+          "fixed_value": "examples/synthetic_examples/model2/input_data/engineering_objects/model_2_doublet_wells.csv"
         }
       }
     },
@@ -145,20 +122,61 @@
           "connected_port": "structural_model"
         },
         "1": {
-          "connected_comp": 697,
+          "connected_comp": 690,
           "connected_port": "Wells"
         },
-        "10": {
-          "fixed_value": "40"
+        "7": {
+          "fixed_value": "50"
         },
-        "11": {
-          "fixed_value": "60"
-        },
-        "12": {
+        "8": {
           "fixed_value": "80"
         },
-        "14": {
-          "fixed_value": "[30, 2450, 30, 980, 30, 950]"
+        "9": {
+          "fixed_value": "5"
+        },
+        "16": {
+          "smartinput_value": "{\"root.well.refwell\": \"Linear\", \"root.well.linear.SizeMin\": 10.0, \"root.well.linear.SizeMax\": 80.0, \"root.well.linear.DistMin\": 10.0, \"root.well.linear.DistMax\": 150.0}",
+          "smartinput_form": "true"
+        }
+      }
+    },
+    "715": {
+      "identifier": "wbgeo::simulation_build_custom_golem_problem",
+      "x": 1400,
+      "y": 300,
+      "ports": {
+        "0": {
+          "fixed_value": "examples/synthetic_examples/model2/input_data/simulation_files/model2_doublet.i"
+        },
+        "1": {
+          "connected_comp": 704,
+          "connected_port": "Mesh"
+        },
+        "2": {
+          "connected_comp": 663,
+          "connected_port": "structural_model"
+        }
+      }
+    },
+    "725": {
+      "identifier": "wbgeo::simulation_run_golem",
+      "x": 1680,
+      "y": 300,
+      "ports": {
+        "0": {
+          "connected_comp": 715,
+          "connected_port": "golem_problem"
+        }
+      }
+    },
+    "735": {
+      "identifier": "wbgeo::export_simulation_results",
+      "x": 1950,
+      "y": 300,
+      "ports": {
+        "0": {
+          "connected_comp": 725,
+          "connected_port": "simulation_result"
         }
       }
     }

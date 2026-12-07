@@ -1,0 +1,57 @@
+name: Feature request or improvement
+description: A new component, method or option, or an improvement to an existing one.
+labels: ["new feature"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea! Describe the need first and the solution second: the "why" helps us
+        find the best way to fit it into the workbench. For a quick question or an early idea,
+        [Discussions](https://github.com/WBGeo/codebase/discussions) may be the better place.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What should become possible, and for whom? Which workflow does it serve?
+    validations:
+      required: true
+  - type: textarea
+    id: current
+    attributes:
+      label: Current state
+      description: How is it done today, and what is missing or limiting?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: |
+        How it could work, if you have an idea: new component or option, inputs and outputs,
+        a method or paper to build on. Rough sketches are welcome.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Structural modeling
+        - Meshing
+        - Process simulation
+        - Visualization / LiquidEarth
+        - Workbench UI
+        - Docker & deployment
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: questions
+    attributes:
+      label: Open questions
+      description: What is still unclear or needs a decision?
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: How do we know it is finished? Ideally something anyone can check, e.g. a workflow that runs or a result that can be compared.

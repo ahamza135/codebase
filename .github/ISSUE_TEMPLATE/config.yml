@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or idea to discuss
+    url: https://github.com/WBGeo/codebase/discussions
+    about: Ask how to use WBGeo, or discuss an idea before opening an issue.
+  - name: Documentation
+    url: https://wbgeo.github.io/
+    about: Installation guide, component manuals and developer guide.

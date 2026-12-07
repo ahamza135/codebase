@@ -6,7 +6,7 @@ from core.meshing_components.explicit.structured.store_grid_data import create_s
 from core.meshing_components.explicit.structured.store_grid_data import create_intermediate_layers
 from core.meshing_components.explicit.structured.node_element_generator import adjust_z_values, \
     create_hexahedral_elements_with_nodes
-from core.object_components import StructuralModelResults, MeshResults, ExtentData
+from core.object_components import StructuralModelResults, MeshResults, ExtentData, MeshType
 from core.structural_modeling_components.structural_objects.structural_objects import GeoMeshType
 import typing
 from typing import List, Tuple, Dict
@@ -16,6 +16,8 @@ import meshio
 from types import SimpleNamespace
 from py_api_wbgeo.nodesapi import wbgeo_component, AnnotatedScriptType
 from core.meshing_components.geometry.Nodes import Nodes
+from core.meshing_components.pre_checks import pre_check_regular_grid
+from core import workbench_palette as palette
 
 # Rsample while preserving Z
 def resample_preserve_z_nearest(points: NDArray[np.floating], nx: int, ny: int, extent: List[float]) -> NDArray[np.floating]:
@@ -60,11 +62,11 @@ def resample_preserve_z_nearest(points: NDArray[np.floating], nx: int, ny: int, 
 
 
 
-RefinementData = typing.Annotated[List[int], AnnotatedScriptType(name='refinement_data', color='aqua', identifier='mesh::RefinementData', controlled='List|R')]
+RefinementData = typing.Annotated[List[int], AnnotatedScriptType(name='refinement_data', color=palette.PARAMETER, identifier='mesh::RefinementData', controlled='List|R')]
 
 MeshDev = typing.Annotated[
     Tuple[int, int],
-    AnnotatedScriptType(name='mesh_division', color='pink', identifier='mesh::MeshDev', controlled='Tuple|M1|M2')
+    AnnotatedScriptType(name='mesh_division', color=palette.PARAMETER, identifier='mesh::MeshDev', controlled='Tuple|M1|M2')
 ]
 
 # Prepare geological model's results to be used in creating structured meshing
@@ -118,14 +120,34 @@ def prepare_surface_vertices_from_geomodel(geomodel_result: StructuralModelResul
     )
 
 
+def pre_check_no_faults_for_structured_mesh(geomodel_result: StructuralModelResults) -> None:
+    """
+    Pre-check: explicit structured meshing does not support faulted
+    structural models. It builds a mesh without error either way (the
+    structured mesh generator has no fault-awareness at all), but a
+    structured mesh with an active fault does not reliably converge when
+    later solved with SfePy, unlike implicit/unstructured meshing on the
+    same model. Raises to block the connection outright rather than
+    silently producing a mesh that looks fine but is unusable downstream.
+    """
+    fault_frame = geomodel_result.structural_frame.fault_frame
+    if fault_frame is not None and fault_frame.fault_elements:
+        raise ValueError(
+            "Structured meshing does not support structural models with faults. "
+            "Use the implicit or unstructured mesh instead."
+        )
+
+
 # Register this function as a component
 @wbgeo_component(description='Provides structured mesh',
-                 title='Create Structured Mesh',  # The title shown in the GUI
-                 color='#cc9999',  # the color of the components
-                 border_color='#000000',  # and its border color
+                 title='Create Structured Explicit Mesh',  # The title shown in the GUI
+                 color=palette.MESH,  # the color of the components
+                 border_color=palette.BORDER,  # and its border color
                  group='Meshing',
+                 positionInGroup=980,
                  identifier='wbgeo::create_structured_mesh_data',
                  return_name='Mesh',  # the name for the returned-port
+                 input_checks=[pre_check_regular_grid, pre_check_no_faults_for_structured_mesh],
                  )  # inputs are handled via the method signature
 
 def create_structured_mesh_data(geomodel_result: StructuralModelResults,
@@ -138,7 +160,9 @@ def create_structured_mesh_data(geomodel_result: StructuralModelResults,
     Generates a geological mesh and returns a MeshData object.
 
     Args:
-        geomodel_result: Results of geological modeling.
+        geomodel_result: Results of geological modeling. Must be computed on a
+            RegularGrid and must not contain faults -- see pre_check_regular_grid
+            and pre_check_no_faults_for_structured_mesh.
         refinement_data (list): list of refinement values.
         z_threshold (float): Threshold for Z-value adjustment.
         mesh_division (MeshDev): Resolution in x and y directions.
@@ -152,7 +176,16 @@ def create_structured_mesh_data(geomodel_result: StructuralModelResults,
                   [node_id, x, y, z]
                 - elements_structured: array of shape (n_elements, 10) with columns
                   [element_id, node0, ..., node7, block_id]
+
+    Raises:
+        ValueError: geomodel_result's structural model is on an OctreeGrid or
+            contains faults.
     """
+    # Pre-checks can be ignored/skipped by a caller (see docs/developers/components.md),
+    # so also enforced here rather than relying solely on the Workbench's
+    # input_checks catching the connection.
+    pre_check_regular_grid(geomodel_result)
+    pre_check_no_faults_for_structured_mesh(geomodel_result)
 
     # Extent
     if extent is None or len(extent) == 0:
@@ -275,6 +308,7 @@ def create_structured_mesh_data(geomodel_result: StructuralModelResults,
         nodes=nodes[:, 1:4] if nodes.shape[1] == 4 else nodes,  # remove node_id column if present
         elements=cells,
         cell_data=cell_data,
-        point_sets=point_sets
+        point_sets=point_sets,
+        mesh_type=MeshType.STRUCTURED,
     )
 

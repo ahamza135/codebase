@@ -1,0 +1,6 @@
+# Geothermal doublet in rock1: open-hole sections of the injection (1) and production (2) well
+# wellid, x, y, z
+1, 250, 500, 655
+1, 250, 500, 595
+2, 850, 500, 670
+2, 850, 500, 610

@@ -18,11 +18,10 @@ class FakeElem:
 
 
 class FakeParams:
-    def __init__(self, nelements=10_000, solver="cg", damp=True, tol=None):
+    def __init__(self, nelements=10_000, regularisation=1.0, orientation_weight=1.0):
         self.nelements = nelements
-        self.solver = solver
-        self.damp = damp
-        self.tol = tol
+        self.regularisation = regularisation
+        self.orientation_weight = orientation_weight
 
 
 class FakeGroup:
@@ -180,9 +179,26 @@ def test_raises_when_df_contains_unknown_formations():
         )
 
 
+def test_raises_when_interpolation_params_missing(monkeypatch):
+    group = FakeGroup("G", ["young", "old"])
+    group._params = None
+    grid = FakeGrid()
+
+    sdf = surface_df(["young", "old"])
+    odf = orientations_df(["young", "old"])
+
+    import core.structural_modeling_components.interpolator_functions.finite_difference as mod
+    monkeypatch.setattr(mod, "GeologicalModel", DummyGeologicalModel)
+
+    with pytest.raises(ValueError, match="Missing interpolation params"):
+        interpolate_group_finite_differences(
+            group=group, grid=grid, group_surface_points_df=sdf, group_orientations_points_df=odf
+        )
+
+
 def test_scalar_values_mapping_is_oldest_1_youngest_n_and_transpose_behavior(monkeypatch):
     # structural_elements assumed youngest->oldest
-    group = FakeGroup("G", ["youngest", "middle", "oldest"], params=FakeParams(nelements=12345, solver="cg", damp=True))
+    group = FakeGroup("G", ["youngest", "middle", "oldest"], params=FakeParams(nelements=12345, regularisation=1.0))
     grid = FakeGrid(resolution=(2, 1, 3))
     sdf = surface_df(["oldest", "middle", "youngest"])
     odf = orientations_df(["oldest", "middle", "youngest"])
@@ -211,20 +227,63 @@ def test_scalar_values_mapping_is_oldest_1_youngest_n_and_transpose_behavior(mon
 
 
 def test_passes_fdi_params_into_create_and_add_foliation(monkeypatch):
-    group = FakeGroup("G", ["young", "old"], params=FakeParams(nelements=7777, solver="cg", damp=False, tol=1e-6))
+    group = FakeGroup("G", ["young", "old"], params=FakeParams(nelements=7777, regularisation=0.5, orientation_weight=3.0))
     grid = FakeGrid(resolution=(2, 2, 1))
     sdf = surface_df(["young", "old"])
     odf = orientations_df(["young", "old"])
 
     import core.structural_modeling_components.interpolator_functions.finite_difference as mod
-    monkeypatch.setattr(mod, "GeologicalModel", DummyGeologicalModel)
 
-    field, mapping = interpolate_group_finite_differences(
+    captured = {}
+
+    def factory(minb, maxb):
+        m = DummyGeologicalModel(minb, maxb)
+        captured["model"] = m
+        return m
+
+    monkeypatch.setattr(mod, "GeologicalModel", factory)
+
+    interpolate_group_finite_differences(
         group=group,
         grid=grid,
         group_surface_points_df=sdf,
         group_orientations_points_df=odf,
     )
 
-    # access dummy model via monkeypatch: easiest is to wrap constructor to capture instance
-    # We'll do that here by re-monkeypatching with a capturing factory.
+    model = captured["model"]
+    assert len(model.created) == 1
+    name, kwargs = model.created[0]
+    assert name == group.name
+    assert kwargs["interpolatortype"] == "FDI"
+    assert kwargs["nelements"] == 7777
+    assert kwargs["solver"] == "cg"
+    assert kwargs["regularisation"] == 0.5
+    assert kwargs["gpw"] == 3.0
+    assert "damp" not in kwargs and "tol" not in kwargs
+
+
+def test_orientations_carry_no_value(monkeypatch):
+    """Orientations may lie anywhere: only surface points get a scalar value ('val')."""
+    group = FakeGroup("G", ["young", "old"])
+    sdf = surface_df(["young", "old"])
+    odf = orientations_df(["young", "old"])
+
+    import core.structural_modeling_components.interpolator_functions.finite_difference as mod
+
+    captured = {}
+
+    def factory(minb, maxb):
+        m = DummyGeologicalModel(minb, maxb)
+        captured["model"] = m
+        return m
+
+    monkeypatch.setattr(mod, "GeologicalModel", factory)
+    interpolate_group_finite_differences(
+        group=group, grid=FakeGrid(), group_surface_points_df=sdf, group_orientations_points_df=odf,
+    )
+
+    data = captured["model"].data
+    is_orientation = data["gx"].notna()
+    assert is_orientation.sum() == 2
+    assert data.loc[is_orientation, "val"].isna().all()
+    assert data.loc[~is_orientation, "val"].tolist() == [2.0, 1.0]  # young=2, old=1

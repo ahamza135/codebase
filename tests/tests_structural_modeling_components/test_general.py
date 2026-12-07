@@ -6,6 +6,7 @@ import pytest
 
 import core.structural_modeling_components.general as mod  # type: ignore
 
+from core.object_components import InputData_StructuralElements, FaultModelResults
 from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
 from core.structural_modeling_components.structural_objects.structural_objects import (
     StructuralElement,
@@ -260,6 +261,68 @@ def test_run_interpolation_with_fault_domains_calls_interpolator_and_sets_scalar
     assert group.extended_scalar_field.shape == expected_padded_res
 
 
+def test_run_interpolation_with_fault_domains_returns_full_padded_component_without_faults(monkeypatch):
+    """Without faults every group has one component covering the whole padded grid."""
+    grid = make_grid((3, 2, 2))
+    frame = make_frame_one_group(grid)
+
+    class TmpFF:
+        domain_map = np.zeros(grid.resolution, dtype=int)
+
+    def fake_interp(*, group, grid, group_surface_points_df, group_orientations_points_df):
+        x, y, z = grid.resolution
+        return np.ones((z, y, x), dtype=float), {"e1": 1.0, "e2": 2.0}
+
+    monkeypatch.setitem(mod.interpolate_dispatch, InterpolationMethod.RADIAL_BASIS_FUNCTION, fake_interp)
+
+    component_fields = mod.run_interpolation_with_fault_domains(frame=frame, fault_frame=TmpFF())
+
+    p = mod._SURFACE_PADDING_CELLS
+    nx, ny, nz = (r + 2 * p for r in grid.resolution)
+    (comp,) = component_fields["G1"]
+    assert comp.domain_ids == (0,)
+    assert comp.bbox == (0, nx - 1, 0, ny - 1, 0, nz - 1)
+    assert comp.field.shape == (nx, ny, nz)
+    assert comp.scalar_values == {"e1": 1.0, "e2": 2.0}
+
+
+def test_run_interpolation_with_fault_domains_crops_components_with_margin(monkeypatch):
+    """With an active fault each domain is interpolated on its bbox grown by _COMPONENT_MARGIN_CELLS."""
+    grid = RegularGrid(extent=(0.0, 10.0, 0.0, 2.0, 0.0, 2.0), resolution=(10, 2, 2))
+    frame = make_frame_one_group(grid)
+    frame.surface_points = pd.DataFrame(
+        {"X": [1.5, 2.5, 7.5, 8.5], "Y": [0.5] * 4, "Z": [0.5, 1.5, 0.5, 1.5], "formation": ["e1", "e2"] * 2}
+    )
+    frame.fault_activity = {"F": 0}
+
+    class TmpFF:
+        domain_map = np.where(np.arange(10)[:, None, None] < 5, 0, 1) * np.ones((10, 2, 2), dtype=int)
+        fault_elements = [FakeFault("F", {(0, 1)})]
+
+    grids_seen = []
+
+    def fake_interp(*, group, grid, group_surface_points_df, group_orientations_points_df):
+        grids_seen.append(grid.resolution)
+        x, y, z = grid.resolution
+        return np.zeros((z, y, x), dtype=float), {"e1": 1.0, "e2": 2.0}
+
+    monkeypatch.setitem(mod.interpolate_dispatch, InterpolationMethod.RADIAL_BASIS_FUNCTION, fake_interp)
+
+    component_fields = mod.run_interpolation_with_fault_domains(frame=frame, fault_frame=TmpFF())
+
+    p, m = mod._SURFACE_PADDING_CELLS, mod._COMPONENT_MARGIN_CELLS
+    nx, ny, nz = 10 + 2 * p, 2 + 2 * p, 2 + 2 * p
+    comps = {c.domain_ids: c for c in component_fields["G1"]}
+    assert set(comps) == {(0,), (1,)}
+    # domain 0 covers padded x indices 0..(5 + p - 1), domain 1 the rest
+    assert comps[(0,)].bbox == (0, 5 + p - 1 + m, 0, ny - 1, 0, nz - 1)
+    assert comps[(1,)].bbox == (5 + p - m, nx - 1, 0, ny - 1, 0, nz - 1)
+    for comp in comps.values():
+        kx0, kx1, ky0, ky1, kz0, kz1 = comp.bbox
+        assert comp.field.shape == (kx1 - kx0 + 1, ky1 - ky0 + 1, kz1 - kz0 + 1)
+    assert sorted(grids_seen) == sorted(c.field.shape for c in comps.values())
+
+
 # -----------------------------------------------------------------------------
 # compute_structural_model (mock the big steps; pure orchestration)
 # -----------------------------------------------------------------------------
@@ -274,7 +337,7 @@ def test_compute_structural_model_orchestrates_steps(monkeypatch):
     monkeypatch.setattr(mod, "run_interpolation_with_fault_domains", lambda **kw: calls.append("interp"))
     monkeypatch.setattr(mod, "set_scalar_masks_per_domain", lambda fr: calls.append("masks"))
     monkeypatch.setattr(mod, "compute_lithology_block_with_domains", lambda fr: calls.append("lith") or np.zeros(grid.resolution, dtype=int))
-    monkeypatch.setattr(mod, "extract_all_meshes_per_domain", lambda frame: calls.append("meshes"))
+    monkeypatch.setattr(mod, "extract_all_meshes_per_domain", lambda frame, component_fields=None: calls.append("meshes"))
 
     res = mod.compute_structural_model(frame, extract_meshes=True, verbose=False)
 
@@ -845,6 +908,132 @@ def test_extract_meshes_extended_skipped_when_no_extended_scalar_field(monkeypat
         elems[0].get_mesh("extended")
 
 
+# Helpers for the extended masked meshes: 10 x 4 x 10 grid with 1 m cells, a fault
+# at x = 5 separating domain 0 (x < 5) and domain 1 (x > 5).
+
+_EM_GRID = RegularGrid(extent=(0.0, 10.0, 0.0, 4.0, 0.0, 10.0), resolution=(10, 4, 10))
+
+
+def _padded_cell_centres():
+    p = mod._SURFACE_PADDING_CELLS
+    nx, ny, nz = (r + 2 * p for r in _EM_GRID.resolution)
+    return np.meshgrid(np.arange(nx) - p + 0.5, np.arange(ny) - p + 0.5, np.arange(nz) - p + 0.5, indexing="ij")
+
+
+def _em_group(name: str, elem_name: str, sval: float, esf: np.ndarray) -> tuple[StructuralGroup, StructuralElement]:
+    p = mod._SURFACE_PADDING_CELLS
+    e = StructuralElement(name=elem_name)
+    e.set_scalar_value(sval)
+    g = StructuralGroup(name=name, structural_elements=[e])
+    g.extended_scalar_field = esf
+    g.set_scalar_field(esf[p:-p, p:-p, p:-p])
+    g.set_mask(esf[p:-p, p:-p, p:-p] >= sval)
+    return g, e
+
+
+def _em_frame(groups: list[StructuralGroup]) -> StructuralFrame:
+    frame = StructuralFrame(structural_groups=groups)
+    frame.grid = _EM_GRID
+    frame.fault_frame = _FakeFaultFrame(np.where(np.arange(10)[:, None, None] < 5, 0, 1) * np.ones((10, 4, 10), dtype=int))
+    return frame
+
+
+def test_extract_meshes_extended_masked_one_piece_per_domain_overshooting_the_fault():
+    """Each component gives its own piece from its own field, crossing the fault by at most the overshoot."""
+    x, _, z = _padded_cell_centres()
+    group, elem = _em_group("G", "layer", 4.0, np.where(x < 5, z, z - 2.0))
+    frame = _em_frame([group])
+    p, o = mod._SURFACE_PADDING_CELLS, mod._EXTENDED_MASKED_OVERSHOOT_CELLS
+    nx, ny, nz = x.shape
+    sub = np.s_[3:, :, :]  # domain 1 component on a cropped bbox, to check the index offsets
+    component_fields = {"G": [
+        mod.ComponentScalarField(domain_ids=(0,), bbox=(0, nx - 1, 0, ny - 1, 0, nz - 1), field=z,
+                                 scalar_values={"layer": 4.0}),
+        mod.ComponentScalarField(domain_ids=(1,), bbox=(3, nx - 1, 0, ny - 1, 0, nz - 1), field=(z - 2.0)[sub],
+                                 scalar_values={"layer": 4.0}),
+    ]}
+
+    mod.extract_all_meshes_per_domain(frame, component_fields=component_fields)
+
+    verts, faces = elem.get_mesh("extended_masked")
+    assert len(faces) > 0
+    footwall, hanging_wall = verts[np.isclose(verts[:, 2], 4.0)], verts[np.isclose(verts[:, 2], 6.0)]
+    assert len(footwall) + len(hanging_wall) == len(verts)
+    # both pieces cross the fault at x = 5, but by no more than the overshoot (+ one MC cell)
+    assert 5.0 < footwall[:, 0].max() <= 5.0 + o + 1
+    assert 5.0 - o - 1 <= hanging_wall[:, 0].min() < 5.0
+    # the cut edge is straight, not a sawtooth: every row along the fault reaches equally far
+    rows = np.round(footwall[:, 1], 6)
+    assert len({footwall[rows == y, 0].max() for y in np.unique(rows)}) == 1
+    # and both still cross the model box in y (padded grid)
+    assert footwall[:, 1].min() < 0.0 and footwall[:, 1].max() > 4.0
+    assert hanging_wall[:, 0].max() > 10.0
+    # the pieces do not share vertices, so they stay separate connected components
+    assert not np.intersect1d(np.unique(faces[np.isclose(verts[faces[:, 0], 2], 4.0)]),
+                              np.unique(faces[np.isclose(verts[faces[:, 0], 2], 6.0)])).size
+
+
+def test_extract_meshes_extended_masked_trimmed_at_the_base_of_younger_groups():
+    """Older groups' pieces stop at the base of the younger groups, plus the overshoot."""
+    x, _, z = _padded_cell_centres()
+    young, _ = _em_group("Young", "young_base", 8.0, z)      # base at z = 8
+    old, old_elem = _em_group("Old", "vertical", 5.0, x)     # vertical surface at x = 5
+    frame = _em_frame([young, old])
+    o = mod._EXTENDED_MASKED_OVERSHOOT_CELLS
+    full = (0, x.shape[0] - 1, 0, x.shape[1] - 1, 0, x.shape[2] - 1)
+    component_fields = {
+        "Young": [mod.ComponentScalarField((0, 1), full, z, {"young_base": 8.0})],
+        "Old": [mod.ComponentScalarField((0, 1), full, x, {"vertical": 5.0})],
+    }
+
+    mod.extract_all_meshes_per_domain(frame, component_fields=component_fields)
+
+    verts, _ = old_elem.get_mesh("extended_masked")
+    assert np.allclose(verts[:, 0], 5.0)
+    assert verts[:, 2].min() < 0.0                          # still crosses the bottom of the box
+    assert 8.0 < verts[:, 2].max() <= 8.0 + o + 1           # overshoots the unconformity, but not further
+    # the youngest group is not trimmed
+    young_verts, _ = young.structural_elements[0].get_mesh("extended_masked")
+    assert young_verts[:, 0].min() < 0.0 and young_verts[:, 0].max() > 10.0
+
+
+def test_extract_meshes_extended_masked_skipped_without_component_fields():
+    x, _, z = _padded_cell_centres()
+    group, elem = _em_group("G", "layer", 4.0, z)
+    mod.extract_all_meshes_per_domain(_em_frame([group]))
+
+    with pytest.raises(KeyError):
+        elem.get_mesh("extended_masked")
+
+
+def test_extract_meshes_fault_extended_masked_overshoots_the_base_of_all_younger_groups(monkeypatch):
+    """The fault's extended masked mesh ends at the base of every group younger than the
+    youngest group it cuts, plus the overshoot."""
+    monkeypatch.setattr(mod, "marching_cubes", lambda *a, **kw: (
+        [np.zeros((1, 3))] * 3, [np.zeros((1, 3), dtype=int)] * 3
+    ))
+    x, _, z = _padded_cell_centres()
+    p, o = mod._SURFACE_PADDING_CELLS, mod._EXTENDED_MASKED_OVERSHOOT_CELLS
+    top, _ = _em_group("Top", "top_base", 7.0, z)  # base at z = 7, deeper than the base of "Mid" ...
+    mid, _ = _em_group("Mid", "mid_base", 9.0, z)  # ... although "Mid" lies directly above "Cut"
+    cut, _ = _em_group("Cut", "layer", 3.0, z)
+    frame = _em_frame([top, mid, cut])
+    fault = FaultElement("F")
+    fault.scalar_value = 5.0
+    fault.extended_scalar_field = x
+    fault.scalar_field = x[p:-p, p:-p, p:-p]
+    frame.fault_frame.fault_elements = [fault]
+    frame.fault_activity = {"F": 2}  # cuts "Cut" only
+    frame.lith_block = np.zeros(_EM_GRID.resolution, dtype=int)
+
+    mod.extract_all_meshes_per_domain(frame)
+
+    verts, _ = fault.get_mesh("extended_masked")
+    assert np.allclose(verts[:, 0], 5.0)
+    assert verts[:, 2].min() < 0.0
+    assert 7.0 < verts[:, 2].max() <= 7.0 + o + 1
+
+
 # -----------------------------------------------------------------------------
 # validate_interpolation_inputs
 # -----------------------------------------------------------------------------
@@ -906,11 +1095,156 @@ def _make_validate_frame(
     return frame
 
 
+def _rbf_points(formations: list[str], seed: int = 0) -> pd.DataFrame:
+    """Surface points at random positions inside a (0..4, 0..3, 0..2) grid."""
+    rng = np.random.default_rng(seed)
+    n = len(formations)
+    return pd.DataFrame({
+        "X": rng.uniform(0.1, 3.9, n), "Y": rng.uniform(0.1, 2.9, n), "Z": rng.uniform(0.1, 1.9, n),
+        "formation": formations,
+    })
+
+
 def test_validate_passes_for_valid_rbf_group():
-    """RBF with 2 elements and surface points — no fault frame — should not raise."""
+    """RBF with 2 elements and enough scattered surface points — no fault frame — should not raise."""
     grid = make_grid((4, 3, 2))
     frame = _make_validate_frame(grid, InterpolationMethod.RADIAL_BASIS_FUNCTION, has_orientations=False)
+    frame.surface_points = _rbf_points(["e0", "e1"] * 3)
     mod.validate_interpolation_inputs(frame=frame, fault_frame=None)  # must not raise
+
+
+def test_validate_fails_for_rbf_with_too_few_points():
+    """thin_plate_spline (the default kernel) needs at least 4 surface points."""
+    grid = make_grid((4, 3, 2))
+    frame = _make_validate_frame(grid, InterpolationMethod.RADIAL_BASIS_FUNCTION, has_orientations=False)
+    frame.surface_points = _rbf_points(["e0", "e1", "e1"])
+    with pytest.raises(ValueError, match=r"Group 'G1' \(single domain\).*at least 4 surface points"):
+        mod.validate_interpolation_inputs(frame=frame, fault_frame=None)
+
+
+def test_validate_rbf_kernel_linear_accepts_few_points():
+    grid = make_grid((4, 3, 2))
+    frame = _make_validate_frame(grid, InterpolationMethod.RADIAL_BASIS_FUNCTION, has_orientations=False)
+    frame.structural_groups[0].configure_interpolation_params(kernel="linear")
+    frame.surface_points = _rbf_points(["e0", "e1"])
+    mod.validate_interpolation_inputs(frame=frame, fault_frame=None)  # must not raise
+
+
+def test_validate_fails_for_rbf_quintic_with_fewer_than_ten_points():
+    grid = make_grid((4, 3, 2))
+    frame = _make_validate_frame(grid, InterpolationMethod.RADIAL_BASIS_FUNCTION, has_orientations=False)
+    frame.structural_groups[0].configure_interpolation_params(kernel="quintic")
+    frame.surface_points = _rbf_points(["e0", "e1"] * 4)
+    with pytest.raises(ValueError, match="at least 10 surface points"):
+        mod.validate_interpolation_inputs(frame=frame, fault_frame=None)
+
+
+def test_validate_rbf_counts_phantom_points_of_single_element_group():
+    """
+    One element with 2 points: the phantom copies make 4 points, but all 4 lie in one
+    vertical plane, which thin_plate_spline cannot fit. With 3 points it works.
+    """
+    grid = make_grid((4, 3, 2))
+    frame = _make_validate_frame(grid, InterpolationMethod.RADIAL_BASIS_FUNCTION,
+                                 n_elements=1, has_orientations=False)
+    frame.surface_points = _rbf_points(["e0", "e0"])
+    with pytest.raises(ValueError, match="all 4 surface points lie in one plane"):
+        mod.validate_interpolation_inputs(frame=frame, fault_frame=None)
+
+    frame.surface_points = _rbf_points(["e0", "e0", "e0"])
+    mod.validate_interpolation_inputs(frame=frame, fault_frame=None)  # must not raise
+
+
+def test_validate_fails_for_rbf_one_flat_surface():
+    grid = make_grid((4, 3, 2))
+    frame = _make_validate_frame(grid, InterpolationMethod.RADIAL_BASIS_FUNCTION, has_orientations=False)
+    pts = _rbf_points(["e0"] * 10)
+    pts["Z"] = 1.0
+    frame.surface_points = pts
+    with pytest.raises(ValueError, match="in one plane"):
+        mod.validate_interpolation_inputs(frame=frame, fault_frame=None)
+
+
+def test_validate_ok_needs_two_points_and_counts_phantom():
+    grid = make_grid((4, 3, 2))
+    frame = _make_validate_frame(grid, InterpolationMethod.ORDINARY_KRIGING, has_orientations=False)
+    frame.surface_points = _rbf_points(["e0"])
+    with pytest.raises(ValueError, match=r"Ordinary Kriging: needs at least 2 surface points"):
+        mod.validate_interpolation_inputs(frame=frame, fault_frame=None)
+
+    # one element with one point: the phantom copy makes it two
+    frame = _make_validate_frame(grid, InterpolationMethod.ORDINARY_KRIGING, n_elements=1, has_orientations=False)
+    frame.surface_points = _rbf_points(["e0"])
+    mod.validate_interpolation_inputs(frame=frame, fault_frame=None)  # must not raise
+
+
+def test_validate_uk_needs_four_points_not_in_one_plane():
+    grid = make_grid((4, 3, 2))
+    frame = _make_validate_frame(grid, InterpolationMethod.UNIVERSAL_KRIGING, has_orientations=False)
+    frame.surface_points = _rbf_points(["e0", "e1", "e0"])
+    with pytest.raises(ValueError, match=r"Universal Kriging: fits a linear trend and needs at least 4"):
+        mod.validate_interpolation_inputs(frame=frame, fault_frame=None)
+
+    pts = _rbf_points(["e0", "e1"] * 5)
+    pts["Z"] = 1.0
+    frame.surface_points = pts
+    with pytest.raises(ValueError, match="in one plane"):
+        mod.validate_interpolation_inputs(frame=frame, fault_frame=None)
+
+    frame.surface_points = _rbf_points(["e0", "e1"] * 3)
+    mod.validate_interpolation_inputs(frame=frame, fault_frame=None)  # must not raise
+
+
+def test_validate_uck_needs_every_formation_in_each_fault_domain():
+    """
+    UCK takes each formation's value from its own points: in the right fault domain only
+    'e0' has points, so 'e1' is reported there. The left domain has both and passes.
+    """
+    grid = RegularGrid(extent=(0.0, 4.0, 0.0, 1.0, 0.0, 1.0), resolution=(4, 1, 1))
+    dom_map = np.array([0, 0, 1, 1]).reshape(4, 1, 1)
+    frame = _make_validate_frame(grid, InterpolationMethod.UNIVERSAL_COKRIGING, has_orientations=True)
+    frame.surface_points = pd.DataFrame({
+        "X": [0.5, 1.5, 2.5, 3.5], "Y": [0.5] * 4, "Z": [0.3, 0.7, 0.4, 0.6],
+        "formation": ["e0", "e1", "e0", "e0"],
+    })
+    frame.orientations = pd.DataFrame({
+        "X": [1.0, 3.0], "Y": [0.5, 0.5], "Z": [0.5, 0.5],
+        "G_x": [0.0, 0.0], "G_y": [0.0, 0.0], "G_z": [1.0, 1.0], "formation": ["e0", "e0"],
+    })
+    fake_ff = _FakeFaultFrameWithFaults(dom_map, [_FakeFaultElem("F1", {(0, 1)})])
+    frame.fault_activity = {"F1": 0}
+
+    with pytest.raises(ValueError) as exc_info:
+        mod.validate_interpolation_inputs(frame=frame, fault_frame=fake_ff)
+    msg = str(exc_info.value)
+    assert "1 issue" in msg
+    assert "domain(s) [1]" in msg and "Universal Co-Kriging" in msg and "'e1'" in msg
+
+    # without the fault both formations are present: passes
+    frame.fault_activity = None
+    mod.validate_interpolation_inputs(frame=frame, fault_frame=None)
+
+
+def test_validate_fails_for_rbf_with_too_few_points_in_one_fault_domain():
+    """Enough points overall, but the fault domain on the right has only 2 → reported for that domain."""
+    grid = RegularGrid(extent=(0.0, 4.0, 0.0, 1.0, 0.0, 1.0), resolution=(4, 1, 1))
+    dom_map = np.array([0, 0, 1, 1]).reshape(4, 1, 1)
+    frame = _make_validate_frame(grid, InterpolationMethod.RADIAL_BASIS_FUNCTION, has_orientations=False)
+    rng = np.random.default_rng(3)
+    left_x, right_x = rng.uniform(0.1, 1.9, 8), np.array([2.5, 3.5])
+    frame.surface_points = pd.DataFrame({
+        "X": np.concatenate([left_x, right_x]),
+        "Y": rng.uniform(0.1, 0.9, 10), "Z": rng.uniform(0.1, 0.9, 10),
+        "formation": ["e0", "e1"] * 5,
+    })
+    fake_ff = _FakeFaultFrameWithFaults(dom_map, [_FakeFaultElem("F1", {(0, 1)})])
+    frame.fault_activity = {"F1": 0}
+
+    with pytest.raises(ValueError) as exc_info:
+        mod.validate_interpolation_inputs(frame=frame, fault_frame=fake_ff)
+    msg = str(exc_info.value)
+    assert "1 issue" in msg
+    assert "domain(s) [1]" in msg and "only 2 are available" in msg
 
 
 def test_validate_passes_for_valid_fdi_group():
@@ -925,7 +1259,7 @@ def test_validate_fails_when_orientations_required_but_absent():
     grid = make_grid((4, 3, 2))
     for method in (
         InterpolationMethod.FINITE_DIFFERENCES,
-        # InterpolationMethod.PIECEWISE_LINEAR,  # excluded pending parameter tuning
+        InterpolationMethod.PIECEWISE_LINEAR,
         InterpolationMethod.UNIVERSAL_COKRIGING,
     ):
         frame = _make_validate_frame(grid, method, has_orientations=False)
@@ -954,7 +1288,7 @@ def test_validate_collects_multiple_violations():
     g1.set_interpolation_method(InterpolationMethod.FINITE_DIFFERENCES)
     g1.scalar_field = np.zeros(grid.resolution, dtype=float)
 
-    # Group 2: FDI, no orientations (PLI excluded pending parameter tuning)
+    # Group 2: FDI, no orientations
     e2 = StructuralElement(name="b")
     g2 = StructuralGroup(name="G2", structural_elements=[e2])
     g2.update_interpolation_context(_ctx)
@@ -1048,3 +1382,84 @@ def test_validate_passes_when_orientations_present_in_correct_domain():
     frame.fault_activity = {"F1": 0}
 
     mod.validate_interpolation_inputs(frame=frame, fault_frame=fake_ff)  # must not raise
+
+
+def test_build_structural_frame_does_not_share_the_fault_frame():
+    """
+    The structural step writes MASKED fault meshes into the attached fault frame;
+    that must not change the FaultModelResults passed in by the caller.
+    """
+    from core.object_components import FaultModelResults, InputData_StructuralElements
+    from core.structural_modeling_components.structural_objects.structural_objects import FaultMeshType
+
+    grid = RegularGrid(extent=(0.0, 4.0, 0.0, 1.0, 0.0, 1.0), resolution=(4, 1, 1))
+    fault_frame = FaultFrame(fault_elements=[FaultElement(name="F1")])
+    fault_frame.set_grid(grid)
+    fault_frame.set_domain_map(np.array([0, 0, 1, 1]).reshape(4, 1, 1))
+    fault_result = FaultModelResults(fault_frame=fault_frame)
+
+    data = InputData_StructuralElements(
+        name="t",
+        mapping_object={"G": ("a", "b")},
+        surface_points=pd.DataFrame({
+            "X": [0.5, 1.5, 2.5, 3.5], "Y": [0.5] * 4, "Z": [0.3, 0.3, 0.7, 0.7],
+            "formation": ["a", "a", "b", "b"],
+        }),
+        orientations=pd.DataFrame({
+            "X": [0.5], "Y": [0.5], "Z": [0.3], "G_x": [0.0], "G_y": [0.0], "G_z": [1.0], "formation": ["a"],
+        }),
+    )
+
+    frame = mod.build_structural_frame(input_data_elements=data, grid=grid, fault_model_results=fault_result)
+    frame.fault_frame.fault_elements[0].set_mesh(FaultMeshType.MASKED, np.zeros((3, 3)), np.zeros((1, 3)))
+
+    assert frame.fault_frame is not fault_result.fault_frame
+    assert FaultMeshType.MASKED not in fault_result.fault_frame.fault_elements[0].vertices
+
+
+# -----------------------------------------------------------------------------
+# build_structural_frame -- rejects a cross-cutting FaultModelResults
+# -----------------------------------------------------------------------------
+
+def _make_input_data_elements() -> InputData_StructuralElements:
+    return InputData_StructuralElements(
+        name="test_model",
+        mapping_object={"G1": ("e1", "e2")},
+        surface_points=pd.DataFrame(
+            {"X": [0.5, 1.5], "Y": [0.5, 1.5], "Z": [0.5, 0.5], "formation": ["e1", "e2"]}
+        ),
+    )
+
+
+def test_build_structural_frame_rejects_crosscutting_fault_model():
+    grid = make_grid()
+    fault_frame = FaultFrame(fault_elements=[FaultElement("F1"), FaultElement("F2")])
+    fault_frame.set_grid(grid)
+    # domain_map intentionally left at its None default, as compute_fault_domains
+    # would leave it when it detects a cross-cut.
+    fault_model = FaultModelResults(fault_frame=fault_frame, cross_cutting=True)
+
+    with pytest.raises(ValueError, match="cross-cutting"):
+        mod.build_structural_frame(
+            input_data_elements=_make_input_data_elements(),
+            grid=grid,
+            fault_model_results=fault_model,
+        )
+
+
+def test_build_structural_frame_accepts_non_crosscutting_fault_model():
+    grid = make_grid()
+    fault_frame = FaultFrame(fault_elements=[FaultElement("F1"), FaultElement("F2")])
+    fault_frame.set_grid(grid)
+    fault_frame.domain_map = np.zeros(grid.resolution, dtype=int)
+    fault_model = FaultModelResults(fault_frame=fault_frame, cross_cutting=False)
+
+    frame = mod.build_structural_frame(
+        input_data_elements=_make_input_data_elements(),
+        grid=grid,
+        fault_model_results=fault_model,
+    )
+
+    # Attached as a copy (see test_build_structural_frame_does_not_share_the_fault_frame).
+    assert frame.fault_frame is not fault_frame
+    np.testing.assert_array_equal(frame.fault_frame.domain_map, fault_frame.domain_map)

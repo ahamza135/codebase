@@ -1,3 +1,13 @@
+"""Synthetic model 3: 2 faults, 1 unconformity, 2 stratigraphic groups.
+
+Run it cell by cell (#%%) from the repository root; each main section starts with a
+banner, each sub-section with a numbered cell title.
+
+Sections (same order as the Workbench components)
+  1. Structural modeling: fault model, input data, structural frame, structural model
+  2. Meshing: the meshes this model supports, plots, export and engineering objects (optional)
+"""
+
 # Uncomment the two lines below to enable detailed log output from all WBGeo components.
 # import logging
 # logging.basicConfig(level=logging.DEBUG)
@@ -15,8 +25,7 @@ from core.structural_modeling_components.structural_modeling_visualization.struc
     plot_fault_input_data_3D, plot_input_data_3D)
 
 from core.meshing_components.explicit.structured.mesh_data import create_structured_mesh_data
-from core.meshing_components.explicit.unstructured.mesh_data import create_unstructured_mesh_data, \
-    load_wells_from_csv, load_shafts_from_csv, load_sources_from_csv, load_planes_from_csv, load_ellipses_from_csv, load_triangulations_planes_from_csv
+from core.meshing_components.explicit.unstructured.mesh_data import create_unstructured_mesh_data, load_wells_from_csv
 from core.meshing_components.meshing_visualization.meshing_visualization import plot_mesh_3d
 from core.meshing_components.implicit.export_implicit import create_implicit_structured_mesh
 from core.meshing_components.mesh_format.mesh_export import (
@@ -25,16 +34,12 @@ from core.meshing_components.mesh_format.mesh_export import (
     export_mesh_results_to_gmsh, export_mesh_results_to_stl,
     export_mesh_results_to_vtm, export_mesh_results_to_ansys,
     export_mesh_results_to_abaqus)
-from core.meshing_components.explicit.unstructured.refinement_mesh import (
-    Refinement, LinearWellRefinement, FunctionWellRefinement, EllipseRefinement,
-    LinearSourceRefinement, FunctionSourceRefinement, TriangulationRefinement, FaultRefinement)
-#%%
 
 cwd = os.getcwd()
 
-# WORKFLOW Synthetic Model 3: 2 faults, 1 unconformity, 2 stratigraphic groups
-
-#%%
+# ==============================================================================
+#%% 1. Structural modeling
+# ==============================================================================
 
 # Create a grid for the model
 grid = RegularGrid(
@@ -42,7 +47,7 @@ grid = RegularGrid(
     resolution=(50, 50, 50)
 )
 
-#%%
+#%% 1.1 Fault input data
 
 # Create input data for the fault elements
 data_faults = InputData_FaultElements(name='Faults_Model_3',
@@ -52,12 +57,10 @@ data_faults = InputData_FaultElements(name='Faults_Model_3',
                                           cwd + "/examples/synthetic_examples/model3/input_data/geological_data/model3_orientations_df.csv"),
                                       fault_names=['fault1', 'fault2'],)
 
-#%%
-
 # Plot fault input data without model context
 plot_fault_input_data_3D(data_faults)
 
-#%%
+#%% 1.2 Fault frame
 
 # Create FaultFrame
 fault_frame = general_faults.build_fault_frame(
@@ -67,24 +70,20 @@ fault_frame = general_faults.build_fault_frame(
 
 fault_frame.detailed_report()
 
-#%%
-
 # Plot the fault input data (2D and 3D possible)
 plot_fault_model_2D(fault_frame)
 plot_fault_model_3D(fault_frame)
 
-#%%
+#%% 1.3 Fault model
 
 # Compute fault model result
 fault_model_result = general_faults.compute_fault_domains(fault_frame)
-
-#%%
 
 # Plot the fault model results (2D and 3D possible)
 plot_fault_model_2D(fault_model_result.fault_frame)
 plot_fault_model_3D(fault_model_result.fault_frame)
 
-#%%
+#%% 1.4 Structural input data
 
 # Create input data for the structural elements
 data_elements = InputData_StructuralElements(name='Model_3',
@@ -97,12 +96,10 @@ data_elements = InputData_StructuralElements(name='Model_3',
                                                  cwd + "/examples/synthetic_examples/model3/input_data/geological_data/model3_orientations_df.csv")
                                              )
 
-#%%
-
 # Plot input data without model context
 plot_input_data_3D(data_elements)
 
-#%%
+#%% 1.5 Structural frame
 
 # Create a StructuralFrame and include the fault frame
 frame = general.build_structural_frame(input_data_elements=data_elements,
@@ -112,13 +109,11 @@ frame = general.build_structural_frame(input_data_elements=data_elements,
 
 frame.detailed_report()
 
-#%%
-
 # Plot the input data (2D and 3D possible)
 plot_structural_model_2D(frame, axis='y', show_result=False)
 plot_structural_model_3D(frame, show_surface_meshes=False)
 
-#%%
+#%% 1.6 Fault activity per group
 
 # Set fault activity per stratigraphic group
 frame.set_fault_activity_by_group(fault_name="fault1", group_name="Strat_Series2")
@@ -126,7 +121,7 @@ frame.set_fault_activity_by_group(fault_name="fault2", group_name="Strat_Series1
 
 frame.fault_activity_verbose
 
-#%%
+#%% 1.7 Interpolation settings (optional)
 
 # Set another interpolation method per group
 # frame["Strat_Series1"].set_interpolation_method("Ordinary Kriging")
@@ -138,7 +133,7 @@ frame.fault_activity_verbose
 
 # frame.detailed_report()
 
-#%%
+#%% 1.8 Structural model
 
 # Compute structural model result
 structural_model_result = general.compute_structural_model(
@@ -147,19 +142,15 @@ structural_model_result = general.compute_structural_model(
     verbose=True,
 )
 
-#%%
-
 # Plot the results (2D and 3D possible)
 plot_structural_model_2D(structural_model_result.structural_frame)
 plot_structural_model_3D(structural_model_result.structural_frame, show_surface_meshes=True)
-
-#%%
 
 # Optional: Plotting age masks and scalar fields
 # frame.plot_scalar_field_section(group_nr=1, axis='y', index=12)
 # frame.plot_age_mask_section(group_nr=0, axis='y', index=12)
 
-#%%
+#%% 1.9 Surface gradients (optional)
 
 # Optional: Compute gradients at the surface mesh vertices
 # from core.structural_modeling_components.structural_modeling_utility import surface_mesh_gradients
@@ -171,9 +162,11 @@ plot_structural_model_3D(structural_model_result.structural_frame, show_surface_
 #                                                    gradients_faults_dict,
 #                                                    mesh_type="unmasked")
 
-#%%
+# ==============================================================================
+#%% 2. Meshing
+# ==============================================================================
 
-# Compute 3D meshes based on the structural model result using different meshing approaches.
+# Compute 3D meshes based on the structural model result using different meshing approaches
 
 # Implicit structured mesh
 mesh_implicit_structured = create_implicit_structured_mesh(geomodel_result=structural_model_result)
@@ -184,83 +177,38 @@ mesh_explicit_unstructured = create_unstructured_mesh_data(
     tolerance=50,
     mesh_size=30,
     curve_mesh_size=10,
-    DISTANCE_THRESHOLD=40,
-    PROJECTION_THRESHOLD=60,
-    EXTRUSION_FACTOR=80,
-    z_threshold=10,
 )
 
 # Explicit structured mesh
-# NOTE: Currently structured mesh does not support models with faults
+# Not available here: the structured mesh doesn't support models with faults yet.
 
-
-#%%
+#%% 2.1 Plot the meshes
 
 # Plot the meshing results
 plot_mesh_3d(mesh_implicit_structured, structural_model_result, show_plotter=True)
 plot_mesh_3d(mesh_explicit_unstructured, structural_model_result, show_plotter=True)
 
-#%%
+#%% 2.2 Export a mesh (optional)
 
-# Optional: Example of how to export the unstructured mesh to Exodus format.
-# Similar functions are available for other formats (VTU, VTK, FEFLOW, GMSH, STL, VTM, Ansys, Abaqus).
-# NOTE: Only the Exodus exporter requires a type specification (e.g. 'imp', 'str', 'unstr').
-# In addition, some export formats support only specific mesh types.
-# See the meshing manual/documentation for details.
-# buf = export_mesh_results_to_exodus(mesh_explicit_unstructured)
-# with open("filename_example_mesh.exo", "wb") as f:
-#    f.write(buf.getvalue())
+# Optional: Export a mesh, here the unstructured mesh to Exodus.
+# The other exporters work the same way (VTU, VTK, FEFLOW, GMSH, STL, VTM, Ansys, Abaqus).
+# Only the Exodus exporter needs the mesh type ('imp', 'str' or 'unstr'), and some formats
+# support only some mesh types; see the meshing manual.
+# buf = export_mesh_results_to_exodus(mesh_explicit_unstructured, type='unstr')
+# with open("model3_unstructured_mesh.exo", "wb") as f:
+#     f.write(buf.getvalue())
 
-#%%
+#%% 2.3 Engineering objects (optional)
 
-# Optional: Example of how to include objects (only works for unstructured mesh)
-
-# # Load engineering objects
+# Optional: Add engineering objects to the unstructured mesh (only works for unstructured meshes).
+# This model's wells, sources, shafts, planes and ellipses are in input_data/engineering_objects/.
+# Models 1 and 2 show the full workflow, including all refinement options around the objects.
 # wells = load_wells_from_csv(cwd + "/examples/synthetic_examples/model3/input_data/engineering_objects/model_3_wells.csv")
-# shafts = load_shafts_from_csv(cwd + "/examples/synthetic_examples/model3/input_data/engineering_objects/model_3_shafts.csv")
-# sources = load_sources_from_csv(cwd + "/examples/synthetic_examples/model3/input_data/engineering_objects/model_3_sources.csv")
-# planes = load_planes_from_csv(cwd + "/examples/synthetic_examples/model3/input_data/engineering_objects/model_3_planes.csv")
-# ellipses = load_ellipses_from_csv(cwd + "/examples/synthetic_examples/model3/input_data/engineering_objects/model_3_ellipses.csv")
-# csv_files=(cwd + "/examples/synthetic_examples/Model3/input_data/Engineering_objects/seismic_plane_new_offset_0.csv",
-#           cwd + "/examples/synthetic_examples/Model3/input_data/Engineering_objects/seismic_plane_new_offset_1.csv")
-# triangulations= load_triangulations_planes_from_csv(csv_files)
-
-# --- Optional: adaptive mesh refinement around objects ---
-# Uncomment, adjust the values, and pass refinement=refinement to create_unstructured_mesh_data.
-#
-# refinement = Refinement()
-# refinement.wells = LinearWellRefinement(SizeMin=5.0, SizeMax=90.0, DistMin=30.0, DistMax=100.0)
-# refinement.sources = FunctionSourceRefinement(expression="5 + 75*(1 - exp(-DIST/80))")
-# refinement.triangulation = TriangulationRefinement(hmin=8.0, hmax=90.0, d1=50.0, d2=100.0, enabled=True)
-#
-# Available types per object:
-#   wells / sources:                    LinearWellRefinement, FunctionWellRefinement
-#                                       LinearSourceRefinement, FunctionSourceRefinement
-#   faults / ellipses / triangulations: FaultRefinement, EllipseRefinement, TriangulationRefinement
-#                                       (hmin/hmax = element sizes, d1/d2 = transition distances)
-
-# # Explicit unstructured mesh with objects
 # mesh_unstructured_with_objects = create_unstructured_mesh_data(
 #     geomodel_result=structural_model_result,
 #     wells=wells,
-#     sources=sources,
-#     shafts=shafts,
-#     extra_planes=planes,
 #     tolerance=50,
 #     mesh_size=30,
-#     curve_mesh_size=5,
-#     DISTANCE_THRESHOLD=40,
-#     PROJECTION_THRESHOLD=60,
-#     EXTRUSION_FACTOR=80,
-#     z_threshold=10,
-#     gmsh_flag= True,  # to save original gmsh configuration (defaut is False)
-#     mapping_litho='auto', # it can be 'manual', 'auto' or 'none' (default: auto)
-#     refinement=refinement,
+#     curve_mesh_size=10,
 # )
-# save the mesh
-# buf = export_mesh_results_to_exodus(mesh_unstructured_with_objects, type='unstr')
-# with open("filename_example_mesh.exo", "wb") as f:
-#    f.write(buf.getvalue())
-#
-# # Plot the resulting mesh
 # plot_mesh_3d(mesh_unstructured_with_objects, structural_model_result, show_plotter=True)
