@@ -1,6 +1,6 @@
 """Standalone Task 4 diagnostics, never a frozen-campaign/provenance bypass.
 
-Run from the integration root with an explicit fresh --output directory on D:.
+Run from the repository root with an explicit fresh --output directory.
 Only five small geological fits and six tiny analytical RBF fits are performed.
 Native snapping is observed without changing its behaviour. No source guard,
 experimental bound, registry entry, or historical result is rewritten.

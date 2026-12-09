@@ -25,8 +25,6 @@ from thesis_AHS.paired_reference import relative_responses
 from thesis_AHS.storage import atomic_write, json_bytes
 from validation.validate_interpolation_capabilities import example_configuration
 
-REPORTS=Path(r'D:\Thesis\WBGeo_Integration_Reports')
-ARCHIVE=Path(r'D:\Thesis\Local Project\results\design_validation')
 ANGLES=['anisotropy_angle_'+a for a in 'xyz']
 METRICS=['mean_rmse','mean_mae','quality_mean_percent','lithology_match_percent','rmse_lower','rmse_upper','mae_lower','mae_upper']
 METHODS=[('rbf',None)]+[(m,v) for m in ['ordinary_kriging','universal_kriging'] for v in ['gaussian','spherical','exponential']]
@@ -35,7 +33,17 @@ SOURCES=['thesis_AHS/interpolation_v2.py','thesis_AHS/interface_extraction.py','
 LOG=logging.getLogger(__name__)
 
 
-def read(p):return json.loads(Path(p).read_text(encoding='utf-8'))
+def require_input(path):
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Required archived diagnostic input is missing: {path}. "
+            "Supply the original archive using --reports-root/--archive-root and "
+            "the prepared --output directory; no replacement data will be generated.")
+    return path
+
+
+def read(p):return json.loads(require_input(p).read_text(encoding='utf-8'))
 def write(p,value,*,replace=False):atomic_write(Path(p),json_bytes(value),replace=replace)
 def digest(value):return hashlib.sha256(json_bytes(value)).hexdigest()
 def file_hash(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
@@ -126,16 +134,67 @@ def panel_definitions():
     return rows
 
 
-def prepare(output):
+def preflight_saved_inputs(reports_root):
+    """Check all retained Task4/5 inputs before any saved-evidence output."""
+    reports_root = Path(reports_root)
+    read(reports_root/'Task4/exploratory_failure_input_record.json')
+    source = reports_root/'Task5/diagnostics'
+    manifest = read(source/'validation_manifest.json')
+    log = read(source/'fit_log.json')
+    cases = sorted((source/'cases').glob('*.json'))
+    expected = manifest['geological_candidate_cases']
+    if not cases or len(cases) != expected:
+        raise ValueError(f"Incomplete archived Task5 case inventory at {source/'cases'}: "
+                         f"expected {expected}, found {len(cases)}; no replacement cases generated.")
+    for path in cases:
+        record = read(path)
+        array = path.with_suffix('.npz')
+        if not record['summary']['success']:
+            matches = [i+1 for i, row in enumerate(log)
+                       if not row['success'] and row['extraction'] == record['error']['extraction']]
+            if not matches:
+                raise ValueError(f"Archived Task5 failure has no matching fit-log entry: {path}")
+            array = source/'cases'/(record['summary']['method']+'_failure_'+str(matches[0])+'.npz')
+        require_input(array)
+    return cases
+
+
+def preflight_run_inputs(output, *, reports_root, archive_root):
+    """Validate archived replay and conditioning inputs before constructing a fit."""
+    cases = preflight_saved_inputs(reports_root)
+    inventory = read(Path(output)/'saved_task5_inventory.json')
+    if {r['case_id'] for r in inventory} != {p.stem for p in cases} or len(inventory) != len(cases):
+        raise ValueError("Prepared Task5 inventory is incomplete or differs from the original archive.")
+    for entry in inventory:
+        require_input(entry['source_json'])
+        array = require_input(entry['source_array'])
+        if file_hash(array) != entry['source_array_sha256']:
+            raise ValueError(f"Archived Task5 scalar field hash changed: {array}")
+    plan = read(Path(output)/'diagnostic_plan.json')
+    if not isinstance(plan.get('flagged_states'), list) or not plan['flagged_states']:
+        raise ValueError('Declared conditioning flags are missing or empty; supply the original declaration.')
+    for flag in plan['flagged_states']:
+        source = (Path(archive_root)/'morris_calibration_submission_v1/frozen_submission_verified/experiments'
+                  /flag['source_experiment_id'])
+        require_input(source/'configuration.json')
+        require_input(source/'design.csv')
+
+
+def prepare(output, *, archive_root):
     p=output/'diagnostic_plan.json'
     if p.exists():raise FileExistsError('Predeclared plan already exists; preserve it.')
-    flags=read(ARCHIVE/'expanded_morris_v2/conditioning/flagged_states.json');panel=panel_definitions()
+    archive_root=Path(archive_root)
+    flags=read(archive_root/'expanded_morris_v2/conditioning/flagged_states.json')
+    if not isinstance(flags,list) or not flags:
+        raise ValueError('Archived conditioning flags are missing or empty; no replacement states generated.')
+    panel=panel_definitions()
+    output.mkdir(parents=True,exist_ok=True)
     for entry in panel:
         c,g,d,o=materialize(entry['configuration']);candidate=settings_for(c,d,o,entry['variant']);reference=settings_for(c,d,o)
         entry.update(candidate=candidate,reference=reference,observation_sha256=observation_identity(o),realization=d.resolved['realization'],counts=o.counts,geometry=g.physical_values,reference_key=digest(reference_identity(c,g,d,o,reference)))
     plan=dict(identity='task6_native_reconstruction_feasibility_v1',production_authorized=False,
         source_sha256={p:file_hash(p) for p in SOURCES},panel=panel,flagged_states=flags,
-        historical_flags_sha256=file_hash(ARCHIVE/'expanded_morris_v2/conditioning/flagged_states.json'),
+        historical_flags_sha256=file_hash(archive_root/'expanded_morris_v2/conditioning/flagged_states.json'),
         stability_requested_nuggets=[0.,.005,.01,.02,.20],stability_repeat_nuggets=[0.,.005],
         maximum_backend_fits=dict(panel_candidates=42,panel_unique_references=28,prior_failure_replays=6,prior_task4_reference=1,stability_candidates=25,stability_unique_references=5,stability_repeat_fits=10,total=117),
         expected_runtime='Approximately 5-30 single-core minutes; grid re-evaluation separately timed. Not an HPC allocation projection.',
@@ -151,9 +210,12 @@ def prepare(output):
 def axes(resolution):return [(np.arange(n)+.5)*1000/n for n in resolution]
 
 
-def saved_evidence(output):
-    records=[];rows=[];source=REPORTS/'Task5/diagnostics'
-    for path in sorted((source/'cases').glob('*.json')):
+def saved_evidence(output, *, reports_root):
+    reports_root=Path(reports_root)
+    cases=preflight_saved_inputs(reports_root)
+    output.mkdir(parents=True,exist_ok=True)
+    records=[];rows=[];source=reports_root/'Task5/diagnostics'
+    for path in cases:
         record=read(path);c,g,d,obs=materialize(record['sampling_configuration'])
         if record['summary']['success']:array=path.with_suffix('.npz')
         else:
@@ -164,7 +226,7 @@ def saved_evidence(output):
         failures,check=profile_evidence(a['scalar_field'],x,y,z,g,path.stem);rows.extend(failures)
         records.append(dict(case_id=path.stem,source_json=str(path),source_array=str(array),source_array_sha256=file_hash(array),configuration=c,candidate=record['candidate'],reference=record['reference'],native_candidate=record['native_candidate'],realization=d.resolved['realization'],counts=obs.counts,observation_sha256=observation_identity(obs),reference_key=record['summary'].get('reference_key'),grid_centers=dict(x=[float(x[0]),float(x[-1])],y=[float(y[0]),float(y[-1])],z=[float(z[0]),float(z[-1])]),physical_domain=[0,1000,0,1000,0,1000],scalar_finite=bool(np.isfinite(a['scalar_field']).all()),extraction=check))
     write(output/'saved_task5_inventory.json',records);pd.DataFrame(rows).to_csv(output/'saved_failed_columns.csv',index=False)
-    write(output/'task4_missing_scalar_evidence.json',read(REPORTS/'Task4/exploratory_failure_input_record.json'))
+    write(output/'task4_missing_scalar_evidence.json',read(Path(reports_root)/'Task4/exploratory_failure_input_record.json'))
     LOG.info('Saved arrays inspected: %s; failed columns: %s; new fits: 0',len(records),len(rows))
 
 
@@ -306,14 +368,14 @@ def figures(output,record,model,geometry):
     ax.set(xlim=(0,1000),ylim=(0,1000),zlim=(0,1000),xlabel='X',ylabel='Y',zlabel='Z',title=record['case_id']);ax.set_box_aspect((1,1,1));fig.tight_layout();fig.savefig(output/'figures'/(record['case_id']+'_3d.png'),dpi=160)
 
 
-def replay_prior(runner):
+def replay_prior(runner, *, reports_root):
     prior=read(runner.output/'saved_task5_inventory.json');records=[]
     for entry in prior:
         if not sum(e['no_crossing_count'] for e in entry['extraction'].values()):continue
         original=read(entry['source_json']);c,g,d,o=materialize(original['sampling_configuration'])
         record,model,answer=runner.evaluate('replay_'+entry['case_id'],c,g,d,o,original['candidate'],'prior_failure_replay')
         records.append(grid_diagnostic(runner,record,model,answer,g,np.load(entry['source_array'])['scalar_field']))
-    old=read(REPORTS/'Task4/exploratory_failure_input_record.json');c=old['configuration'];c['grid']={'extent':[0,1000,0,1000,0,1000],'resolution':old['grid_resolution']};c['evaluation']={'interface_tolerance':20.,'extraction_mode':'linear_crossing_v2','no_crossing_policy':'fail'}
+    old=read(Path(reports_root)/'Task4/exploratory_failure_input_record.json');c=old['configuration'];c['grid']={'extent':[0,1000,0,1000,0,1000],'resolution':old['grid_resolution']};c['evaluation']={'interface_tolerance':20.,'extraction_mode':'linear_crossing_v2','no_crossing_policy':'fail'}
     c,g,d,o=materialize(c);assert observation_identity(o)==old['observations_sha256']
     candidate=resolve_definition(c['interpolation'],c['fixed'])
     record,model,answer=runner.evaluate('replay_task4_sparse_rbf',c,g,d,o,candidate,'prior_failure_replay')
@@ -334,11 +396,11 @@ def run_panel(runner):
     pd.DataFrame([dict(candidate_id=p['candidate_id'],reference_id=p['reference_id'],outcome=p['outcome'],reference_key=p['reference_key'],**{k:p['candidate_metrics'][k] if p['candidate_metrics'] else None for k in METRICS},**({k:v for k,v in p['relative'].items() if k!='relative_response_diagnostics'} if p['relative'] else {})) for p in pairs]).to_csv(runner.output/'panel_pairs.csv',index=False)
 
 
-def stability(runner):
+def stability(runner, *, archive_root):
     pairs=[];rows=[];repeats=[]
     for index,flag in enumerate(runner.plan['flagged_states']):
         from thesis_AHS import morris_campaign as v1
-        source=ARCHIVE/'morris_calibration_submission_v1/frozen_submission_verified/experiments'/flag['source_experiment_id']
+        source=Path(archive_root)/'morris_calibration_submission_v1/frozen_submission_verified/experiments'/flag['source_experiment_id']
         config=read(source/'configuration.json');table=pd.read_csv(source/'design.csv',float_precision='round_trip');row=table.iloc[int(flag['source_run'])-1]
         case,_=v1.resolved_case(config,{f['name']:float(row[f['name']]) for f in config['factors']})
         assert {k:case['fixed'][k] for k in v1.COMMON}==flag['shared_data_factors']
@@ -361,12 +423,31 @@ def stability(runner):
     write(runner.output/'conditioning_pairs.json',pairs)
 
 
-def execute(output):
-    runner=Runner(output);started=time.perf_counter();replay_prior(runner);run_panel(runner);stability(runner)
+def execute(output, *, reports_root, archive_root):
+    preflight_run_inputs(output,reports_root=reports_root,archive_root=archive_root)
+    runner=Runner(output);started=time.perf_counter();replay_prior(runner,reports_root=reports_root);run_panel(runner);stability(runner,archive_root=archive_root)
     rows=runner.rows;write(output/'execution_summary.json',dict(actual_backend_fits=len(runner.fits),fit_ceiling=117,fit_counts_by_role={r:sum(f['role']==r for f in runner.fits) for r in sorted(set(f['role'] for f in runner.fits))},fit_only_seconds=sum(f['fit_seconds'] for f in runner.fits),evaluations_worker_seconds=sum(r['runtime_seconds'] for r in rows),wall_seconds=time.perf_counter()-started,unique_new_references=len(runner.cache),solver_failures=sum(not r['solver_success'] for r in rows),strict_failures=sum(not r['strict_valid'] for r in rows),production_models_fitted=0,sbatch_calls=0))
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('stage',choices=['prepare','saved','run'])
+    parser.add_argument('--output',type=Path,required=True,help='Fresh diagnostic directory, or its existing declared inputs for run.')
+    parser.add_argument('--reports-root',type=Path,help='Original report root containing Task4/ and Task5/; required for saved/run.')
+    parser.add_argument('--archive-root',type=Path,help='Original design_validation archive root; required for prepare/run.')
+    args=parser.parse_args(argv)
+    if args.stage in {'saved','run'} and args.reports_root is None:
+        parser.error('--reports-root is required for saved/run; archived inputs are never synthesized.')
+    if args.stage in {'prepare','run'} and args.archive_root is None:
+        parser.error('--archive-root is required for prepare/run; archived inputs are never synthesized.')
+    try:
+        if args.stage=='prepare':prepare(args.output,archive_root=args.archive_root)
+        elif args.stage=='saved':saved_evidence(args.output,reports_root=args.reports_root)
+        else:execute(args.output,reports_root=args.reports_root,archive_root=args.archive_root)
+    except FileNotFoundError as error:
+        parser.exit(2,str(error)+'\n')
 
 
 if __name__=='__main__':
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('stage',choices=['prepare','saved','run']);parser.add_argument('--output',type=Path,default=REPORTS/'Task6');args=parser.parse_args()
-    {'prepare':prepare,'saved':saved_evidence,'run':execute}[args.stage](args.output)
+    main()
