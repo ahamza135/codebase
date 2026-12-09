@@ -127,7 +127,7 @@ All methods produce the same output format (scalar field + per-element isovalues
 | Method | Orientations required | Library                                                          | Adjustable parameters |
 |---|---|------------------------------------------------------------------|---|
 | **Radial Basis Function (RBF)** | No | [SciPy](https://scipy.org/)                                      | `kernel`, `smoothing`, `epsilon`, `neighbors`, `anisotropy_scaling_z` (see [below](#radial-basis-function-rbf)) |
-| **Ordinary Kriging (OK)** | No | [PyKrige](https://geostat-framework.readthedocs.io/projects/pykrige/) | `variogram_model`, `range`, `nugget`, `anisotropy_scaling_y/z`, `neighbors` (see [below](#ordinary-kriging-ok)) |
+| **Ordinary Kriging (OK)** | No | [PyKrige](https://geostat-framework.readthedocs.io/projects/pykrige/) | `variogram_model`, `range`, `nugget`, `anisotropy_scaling_y/z`, `anisotropy_angle_x/y/z`, `neighbors` (see [below](#ordinary-kriging-ok)) |
 | **Universal Kriging (UK)** | No | [PyKrige](https://geostat-framework.readthedocs.io/projects/pykrige/) | Same as OK without `neighbors` (see [below](#universal-kriging-uk)) |
 | **Universal Co-Kriging (UCK)** | Yes | [GemPy](https://www.gempy.org/)                                  | None (see [below](#universal-co-kriging-uck)) |
 | **Finite Differences (FDI)** | Yes | [LoopStructural](https://loop3d.github.io/LoopStructural/)       | `nelements`, `regularisation`, `orientation_weight` (see [below](#finite-differences-fdi-and-piecewise-linear-pli)) |
@@ -166,6 +166,9 @@ This is checked before the computation (and in the Workbench when the inputs are
 | `kernel` | Shape of the radial function | `thin_plate_spline` | `thin_plate_spline` gives smooth, gently extrapolating surfaces and needs no length scale. Kernels using `epsilon` are more local. |
 | `smoothing` | How far the field may deviate from the points (0 = passes exactly through them) | 0.05 | Larger values give smoother surfaces that no longer honour every point; useful for noisy data. The scale is the step between two formations (1). |
 | `epsilon` | Shape parameter, an inverse length (only `multiquadric`, `inverse_multiquadric`, `inverse_quadratic`, `gaussian`; ignored by the others) | 1 / (5 × median nearest-neighbour distance) | Larger values make each point's influence more local. Refers to the stretched coordinates when `anisotropy_scaling_z` is not 1. |
+| `anisotropy_angle_x` | Counter-clockwise coordinate-system rotation about X, in degrees (first) | 0 | Orients the anisotropy axes; scaling is applied after rotation. |
+| `anisotropy_angle_y` | Counter-clockwise coordinate-system rotation about Y, in degrees (second) | 0 | Orients the anisotropy axes; scaling is applied after rotation. |
+| `anisotropy_angle_z` | Counter-clockwise coordinate-system rotation about Z, in degrees (third) | 0 | Orients the anisotropy axes; scaling is applied after rotation. |
 | `neighbors` | Number of nearest points used at each grid cell (empty = all points) | all points; for more than 5000 points min(500, 5 · n^(2/3)) | Fewer neighbours are faster and more local, but can produce small steps in the surfaces. Must be at least 4 (10 for `quintic`). |
 | `anisotropy_scaling_z` | Vertical stretching factor applied to points and grid before fitting | 1.0 (no anisotropy) | Values above 1 make vertical distances count more than horizontal ones, so points influence each other more along the layers than across them. Values below 1 do the opposite. |
 
@@ -187,6 +190,22 @@ The defaults are derived from the spread of the points: per axis, the distance b
 | `neighbors` | Number of nearest points used at each grid cell (moving window; empty = all points) | all points below 20 points; otherwise n / 10, limited to 30–200 | A moving window keeps memory low for many points but is slower. If a fault domain has no more points than `neighbors`, all its points are used. |
 
 The sill (the total variance) is fixed at 1, because it does not change the interpolated field; only the nugget relative to it does. A tiny nugget (10⁻⁶ of the sill) is always added internally to keep the computation numerically stable, which is most important for the Gaussian variogram. It does not visibly change the result.
+
+
+**Anisotropy rotation.** Angles use PyKrige's convention: rotate the coordinate
+system counter-clockwise about X, then Y, then Z, then scale the rotated Y and Z
+coordinates. For a centred column vector `p-c`, PyKrige computes
+`p_adjusted = c + diag(1, scaling_y, scaling_z) Rz(-angle_z) Ry(-angle_y) Rx(-angle_x) (p-c)`.
+The minus signs describe the passive coordinate-system rotation; do not negate
+the input angles or rotate the observations manually. Both observation and query
+coordinates are handled by PyKrige. Reported coordinates remain physical.
+Angles must be finite; there is no restriction to a particular angular interval
+because rotations are periodic. Zero defaults preserve old saved configurations.
+Very large angles can lose trigonometric precision; use interpretable degree
+values. When both scales are 1 the distance metric is isotropic, so rotation
+should not change predictions except for numerical roundoff. With non-unit
+scales, orientation can change predictions. The same fields appear automatically
+in the Workbench parameter form for both OK and UK.
 
 ### Universal Kriging (UK)
 

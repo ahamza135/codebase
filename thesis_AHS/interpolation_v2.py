@@ -1,5 +1,6 @@
 """Method-aware schema-v2 capability definitions and a thin WBGeo adapter.
 
+Historical definitions remain readable; native execution is an explicit boundary.
 Configuration functions use only the standard library. No sensitivity design,
 execution loop, storage, or alternative interpolation algorithm lives here.
 """
@@ -109,6 +110,73 @@ def resolve_definition(definition, physical_values):
             "production_bounds_approved": False}
 
 
+
+class UnsupportedNativeInterpolation(ValueError):
+    """An archived capability has no equivalent in the pinned native backend."""
+
+
+def native_backend_configuration(resolved):
+    """Translate historical physical inputs without changing their archived meaning.
+
+    This is execution validation, not a rewrite of the historical registry or
+    campaign. Non-unit absolute sill and degree != 1 are rejected before
+    model construction. Rotations use the native Kriging fields unchanged. No unknown fields reach Pydantic,
+    whose default handling of extra constructor arguments could hide mistakes.
+    Returned metadata must accompany any new standalone diagnostic result.
+    Frozen campaign execution still requires its original provenance certificate.
+    """
+    method = resolved["method"]
+    fixed_keys = ("epsilon", "neighbors") if method == "rbf" else ("neighbors",)
+    definition = {"method": method, "conditions": resolved["conditions"],
+                  "settings": {key: resolved["physical_values"][key] for key in fixed_keys}}
+    checked = resolve_definition(definition, resolved["input_values"])
+    if checked["physical_values"] != resolved["physical_values"]:
+        raise ValueError("Resolved interpolation settings do not match inputs/conditions.")
+    settings = checked["physical_values"]
+    from core.structural_modeling_components.interpolator_functions.interpolator_parameters import (
+        RBFParams, OKParams, UKParams, kriging_variogram_parameters,
+    )
+    metadata = {"execution_contract": "native_wbgeo_b4ab364_adapter_v1",
+                "historical_definitions_preserved": True,
+                "production_authorized": False}
+    if method == "rbf":
+        if settings["degree"] not in (None, 1):
+            raise UnsupportedNativeInterpolation(
+                "Native TPS supports degree 1 only; archived degree "
+                f"{settings['degree']} requires the historical implementation. No degree substitution.")
+        native = {key: settings[key] for key in ("kernel", "smoothing", "epsilon", "neighbors")}
+        native["anisotropy_scaling_z"] = settings["a_z"]
+        model = RBFParams(**native)
+        metadata.update(requested_degree=settings["degree"], effective_degree=1,
+                        physical_a_z=settings["a_z"],
+                        anisotropy_scaling_z=model.anisotropy_scaling_z,
+                        coordinate_transform="backend only: (x, y, a_z*z), applied once")
+    else:
+        if settings["sill"] != 1.0:
+            raise UnsupportedNativeInterpolation(
+                "Native Kriging fixes full sill at 1; non-unit historical absolute sill requires explicit scientific adaptation.")
+        angles = {key: settings[key] for key in
+                  ("anisotropy_angle_x", "anisotropy_angle_y", "anisotropy_angle_z")}
+        if method == "universal_kriging" and settings["drift_terms"] != ["regional_linear"]:
+            raise UnsupportedNativeInterpolation(
+                "Native UK requires fixed regional_linear drift; historical drift_terms cannot be silently substituted.")
+        native = {key: settings[key] for key in
+                  ("variogram_model", "range", "nugget", "anisotropy_scaling_y", "anisotropy_scaling_z")}
+        native.update(angles)  # Degrees, same PyKrige sign/order; no manual coordinate rotation.
+        if method == "ordinary_kriging":
+            native["neighbors"] = settings["neighbors"]
+        model = (OKParams if method == "ordinary_kriging" else UKParams)(**native)
+        # Read the native helper, including its jitter; never subtract or duplicate it.
+        full_sill, physical_range, effective_nugget = kriging_variogram_parameters(model)
+        metadata.update(full_sill=full_sill, requested_nugget_fraction=model.nugget,
+                        effective_backend_nugget=effective_nugget,
+                        native_variogram_parameters=[full_sill, physical_range, effective_nugget],
+                        rotations=angles)
+        if method == "universal_kriging":
+            metadata["drift_terms"] = ["regional_linear"]
+    return {"backend_parameters": native, "metadata": metadata}
+
+
 def observation_frame(observations):
     import pandas as pd
     formation = [{"lower": "rock1", "upper": "rock2"}[str(label)] for label in observations.interface]
@@ -129,19 +197,29 @@ def run_interpolation_v2(resolved, surface_points, *, grid_extent, grid_resoluti
     from core.structural_modeling_components.structural_objects.grids.grid_classes import RegularGrid
     from thesis_AHS.interpolation import Reconstruction, _get_group
     from thesis_AHS.sampling import create_simple_orientations_df
-    definition = {"method": resolved["method"], "conditions": resolved["conditions"],
-                  "settings": {key: resolved["physical_values"][key] for key in
-                               (("epsilon", "neighbors") if resolved["method"] == "rbf" else ("neighbors",))}}
-    checked = resolve_definition(definition, resolved["input_values"])
-    if checked["physical_values"] != resolved["physical_values"]:
-        raise ValueError("Resolved interpolation settings do not match inputs/conditions.")
+    native = native_backend_configuration(resolved)
+    settings = native["backend_parameters"]
+    coordinates = surface_points[["X", "Y", "Z"]].to_numpy(dtype=float)
+    if not np.isfinite(coordinates).all():
+        raise ValueError("Finite physical observation coordinates required.")
+    if set(surface_points["formation"]) != {"rock1", "rock2"}:
+        raise ValueError("Both rock1/lower and rock2/upper observations are required.")
     if resolved["method"] == "rbf":
-        from core.structural_modeling_components.interpolator_functions.radial_basis_function import (
-            _metric_coordinates, _validate_polynomial_support,
-        )
-        settings = checked["physical_values"]
-        coords = _metric_coordinates(surface_points[["X", "Y", "Z"]].to_numpy(), settings["a_z"])
-        _validate_polynomial_support(coords, settings["degree"], settings["kernel"], settings["neighbors"])
+        from core.structural_modeling_components.interpolator_functions.radial_basis_function import rbf_input_problem
+        # Only the support check uses this temporary metric copy. The observations
+        # and queries passed into WBGeo remain physical; WBGeo scales them once.
+        problem = rbf_input_problem(coordinates * np.array([1., 1., settings["anisotropy_scaling_z"]]),
+                                    settings["kernel"], settings["neighbors"])
+        if problem:
+            raise ValueError("RBF polynomial support (count/rank deficient): " + problem)
+    elif resolved["method"] == "universal_kriging":
+        from core.structural_modeling_components.interpolator_functions.universal_kriging import uk_input_problem
+        problem = uk_input_problem(coordinates)
+        if problem:
+            raise ValueError("UK regional-linear support: " + problem)
+    if (len(grid_resolution) != 3 or
+            any(type(n) is not int or n < 2 for n in grid_resolution)):
+        raise ValueError("Thesis interpolation requires a regular XYZ grid with at least two cells per axis.")
     grid = RegularGrid(extent=grid_extent, resolution=grid_resolution)
     orientations = create_simple_orientations_df()
     for formation in ("rock1", "rock2"):
@@ -153,7 +231,7 @@ def run_interpolation_v2(resolved, surface_points, *, grid_extent, grid_resoluti
     frame = general.build_structural_frame(input_data_elements=data, grid=grid)
     group = _get_group(frame)
     group.set_interpolation_method(METHODS[resolved["method"]])
-    group.configure_interpolation_params(**checked["physical_values"])
+    group.configure_interpolation_params(**settings)
     result = general.compute_structural_model(frame, extract_meshes=False, verbose=False)
     frame = result.structural_frame
     group = _get_group(frame)

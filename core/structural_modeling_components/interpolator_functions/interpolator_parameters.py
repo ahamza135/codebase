@@ -104,6 +104,7 @@ class _KrigingParams(BaseModel):
         nugget: Nugget as a fraction of the sill (0 = exact fit through the points).
         anisotropy_scaling_y: Factor applied to y coordinates (relative to x).
         anisotropy_scaling_z: Factor applied to z coordinates (relative to x).
+        anisotropy_angle_x/y/z: Coordinate-system rotations in degrees (X, then Y, then Z).
     """
 
     model_config = _ENUM_FIELD_CONFIG
@@ -140,6 +141,34 @@ class _KrigingParams(BaseModel):
         description=(
             "Factor applied to z coordinates before kriging (1 = no anisotropy). Values below 1 "
             "make vertical distances count less, i.e. a longer range in z."
+        ),
+    )
+
+    anisotropy_angle_x: float = Field(
+        0.0,
+        allow_inf_nan=False,
+        description=(
+            "Counter-clockwise coordinate-system rotation about X in degrees (first). "
+            "PyKrige rotates X, then Y, then Z, and applies anisotropy scaling afterwards. "
+            "0 means no rotation; positive and negative finite angles are supported."
+        ),
+    )
+    anisotropy_angle_y: float = Field(
+        0.0,
+        allow_inf_nan=False,
+        description=(
+            "Counter-clockwise coordinate-system rotation about Y in degrees (second). "
+            "PyKrige rotates X, then Y, then Z, and applies anisotropy scaling afterwards. "
+            "0 means no rotation; positive and negative finite angles are supported."
+        ),
+    )
+    anisotropy_angle_z: float = Field(
+        0.0,
+        allow_inf_nan=False,
+        description=(
+            "Counter-clockwise coordinate-system rotation about Z in degrees (third). "
+            "PyKrige rotates X, then Y, then Z, and applies anisotropy scaling afterwards. "
+            "0 means no rotation; positive and negative finite angles are supported."
         ),
     )
 
