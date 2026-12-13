@@ -16,6 +16,27 @@ class UnbracketedInterface(ValueError):
         super().__init__(f"Interface has {diagnostics['no_crossing_count']} unbracketed columns; no production metrics published.")
 
 
+def selected_crossings(scalar_field, target, grid):
+    """Expose genuine roots on partial fields without relaxing strict extraction.
+
+    Missing columns retain NaN and explicit diagnostics. All root decisions are
+    delegated to the compatibility extractor below, including plateaus and ties.
+    This interface is opt-in; existing strict callers retain their exception.
+    """
+    try:
+        return extract_interface(scalar_field, target, grid)
+    except UnbracketedInterface as error:
+        field = np.asarray(scalar_field, dtype=float)
+        selected = np.full(field.shape[:2], np.nan)
+        missing = {tuple(index) for index in error.diagnostics["no_crossing_columns"]}
+        for index in np.ndindex(field.shape[:2]):
+            if index not in missing:
+                selected[index] = extract_interface(
+                    field[index][None, None, :], target, grid,
+                )[0][0, 0]
+        return selected, error.diagnostics
+
+
 def extract_interface(scalar_field, target, grid, *, mode=MODE, no_crossing="fail"):
     """Choose the root nearest the historical nearest-grid depth, then lower Z.
 
