@@ -441,5 +441,32 @@
   },
   "references": "Calculate from actual approved catalog later; no reuse of historical 5760 count",
   "catalog_generated": false,
-  "production_freeze_generated": false
+  "production_freeze_generated": false,
+  "response_reporting": {
+    "version": "morris_response_priority_20261216",
+    "primary_absolute": [
+      "within_tolerance_mean_percent",
+      "finite_field_lithology_match_percent"
+    ],
+    "primary_paired": [
+      "difference_within_tolerance_mean_percent",
+      "difference_finite_field_lithology_match_percent"
+    ],
+    "paired_units": "percentage_points",
+    "diagnostics": [
+      "crossing_completeness_mean_fraction",
+      "strict_reconstruction_indicator"
+    ],
+    "strict_descriptive": [
+      "mean_rmse",
+      "mean_mae"
+    ],
+    "coverage": "100 * successful genuine crossings with inclusive absolute error <=10 / all required columns; arithmetic mean of horizons",
+    "lithology": "all-voxel lithology match on a finite valid field",
+    "eligibility": "every declared row must supply this response; no surviving-row or trajectory ranking",
+    "reference_failure": "retain absolute candidate responses; paired responses null with exact reasons",
+    "zero": "finite geological field may have zero coverage; nongeological failures remain null",
+    "strict_metrics": "complete-case descriptive values with denominators and reasons; no subset ranking",
+    "interpretation": "zero paired difference does not establish good absolute reconstruction"
+  }
 }

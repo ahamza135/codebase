@@ -6,6 +6,7 @@ import hashlib
 import json
 
 from thesis_AHS.response_contract import VERSION, definitions, content_hash
+from thesis_AHS.response_reporting import reporting_policy
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +35,8 @@ def proposed_specification():
             "candidate_arithmetic": {"rbf": 840, "ordinary_kriging": 3420, "universal_kriging": 3420,
                                      "total": 7680, "condition_replicate_experiments": 21},
             "references": "Calculate from actual approved catalog later; no reuse of historical 5760 count",
-            "catalog_generated": False, "production_freeze_generated": False}
+            "catalog_generated": False, "production_freeze_generated": False,
+            "response_reporting": reporting_policy()}
 
 
 def validate_specification(spec):

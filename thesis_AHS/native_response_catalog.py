@@ -185,3 +185,109 @@ class Catalog:
 
 def load_catalog(path, manifest_path, specification_path):
     return Catalog(read_json(path), read_json(manifest_path), read_json(specification_path))
+
+# This preview is a separate, deliberately non-executable artifact. In particular
+# Catalog above refuses its schema before considering any task or authorization.
+PREVIEW_SCHEMA = "native_response_catalog_v1_provisional_no_fit_preview"
+
+
+def make_provisional_preview(manifest, specification, *, provisional_id):
+    """Resolve the real proposed catalogue without fitting or authorizing runs.
+
+    Use the established SALib generator and state/task/reference contracts. Keep
+    every trajectory vertex, including repeated physical states, in design order.
+    Only reference fits are deduplicated by the complete existing binding.
+    """
+    from thesis_AHS.morris_campaign import generate_morris
+    from thesis_AHS.response_pairing import reference_key
+
+    validate_specification(specification)
+    if not re.fullmatch(r"task10b_preview_[a-z0-9_]+", provisional_id):
+        raise ValueError("An explicit distinct Task10B provisional preview ID is required")
+    # A lightweight, sealed archival-evidence binding is permissible for preview;
+    # it is never passed to check_manifest or represented as a runtime certificate.
+    if (manifest.get("schema") != "native_response_preview_binding_v1"
+            or manifest.get("execution_authorized") is not False
+            or manifest.get("production_authorized") is not False
+            or manifest.get("scientific_ready_for_production") is not False):
+        raise ValueError("A sealed non-executable preview source binding is required")
+    check_seal(manifest, "manifest_sha256")
+    if manifest.get("response_version") != VERSION:
+        raise ValueError("Preview response version differs")
+    approved = approved_configurations()
+    generated = {}; unit_cache = {}; references = {}; result = []
+    method_counts = {}
+    for experiment_id, config in approved.items():
+        problem = problem_for(config["factors"])
+        design_id = content_hash({"problem": problem, "settings": config["sensitivity"]})
+        if design_id not in generated:
+            generated[design_id] = generate_morris(problem, config["sensitivity"])
+        design = generated[design_id]
+        certificate = validate_design(design, problem, config["sensitivity"])
+        condition = next(c for c in specification["scientific_specification"]["conditions"]
+                         if all(config["interpolation"][k] == c[k]
+                                for k in ("method", "conditions", "settings")))
+        k = problem["num_vars"]; rows = []
+        for index, values in enumerate(design):
+            ordered = [float(v) for v in values]
+            state = resolve_state(config, dict(zip(problem["names"], ordered)), unit_cache=unit_cache)
+            binding = reference_binding(state, manifest)
+            key = reference_key(binding)
+            task = task_binding(state, index + 1, binding)
+            retained = index // (k + 1) == 0
+            row = {"experiment_id": experiment_id, "condition_id": condition["id"],
+                   "method": condition["method"], "replicate_id": config["replication"]["replicate_id"],
+                   "run_id": index + 1, "row_index": index, "trajectory_index": index // (k + 1),
+                   "step_index": index % (k + 1), "ordered_design_values": ordered,
+                   "ordered_physical_values": list(state["metadata"]["physical_values"].items()),
+                   "task_sha256": content_hash(task), "reference_key": key,
+                   "observations_sha256": state["metadata"]["data_identity"]["observations_sha256"],
+                   "effective_candidate_sha256": content_hash(native_backend_configuration(state["candidate"])),
+                   "retain_full_field_proposed": retained, "retain_compact_diagnostics": True,
+                   "execution_status": "not_executed_preview"}
+            rows.append(row)
+            if key not in references:
+                references[key] = {"reference_key": key, "method": condition["method"],
+                                   "binding": binding, "dependents": [],
+                                   "retain_full_field_proposed": False,
+                                   "retain_compact_diagnostics": True,
+                                   "execution_status": "not_executed_preview"}
+            if references[key]["binding"] != binding:
+                raise ValueError("Shared key binds different reference inputs")
+            references[key]["dependents"].append([experiment_id, index + 1])
+            references[key]["retain_full_field_proposed"] |= retained
+        normalized = (design - np.asarray(problem["bounds"])[:, 0]) / np.ptp(np.asarray(problem["bounds"]), axis=1)
+        moved = np.abs(np.diff(normalized.reshape(-1, k + 1, k), axis=1)) > 2e-12
+        trajectory_order = [[problem["names"][int(np.flatnonzero(step)[0])]
+                             for step in trajectory] for trajectory in moved]
+        result.append({"experiment_id": experiment_id, "condition_id": condition["id"],
+                       "method": condition["method"], "replicate_id": config["replication"]["replicate_id"],
+                       "configuration": config, "problem": problem, "design_sha256": content_hash(design.tolist()),
+                       "certificate": certificate, "trajectory_factor_orders": trajectory_order, "rows": rows})
+        method_counts[condition["method"]] = method_counts.get(condition["method"], 0) + len(rows)
+    counts = {"experiments": len(result), "candidate_evaluations": sum(method_counts.values()),
+              "candidates_by_method": method_counts, "unique_reference_evaluations": len(references),
+              "references_by_method": {method: sum(r["method"] == method for r in references.values())
+                                       for method in method_counts}}
+    expected = specification["candidate_arithmetic"]
+    if (counts["experiments"] != expected["condition_replicate_experiments"]
+            or counts["candidate_evaluations"] != expected["total"]
+            or any(method_counts.get(m) != expected[m] for m in method_counts)):
+        raise ValueError("Actual generated catalogue counts differ from the unchanged scientific proposal")
+    retained_candidates = [[e["experiment_id"], r["run_id"]] for e in result for r in e["rows"]
+                           if r["retain_full_field_proposed"]]
+    retained_references = [key for key, r in references.items() if r["retain_full_field_proposed"]]
+    if len(retained_candidates) != 384:
+        raise ValueError("Predetermined trajectory-zero retention does not yield 384 candidates")
+    return sealed({"schema": PREVIEW_SCHEMA, "provisional_id": provisional_id,
+        "preview_only": True, "execution_authorized": False, "production_authorized": False,
+        "scientific_ready_for_production": False, "production_freeze_generated": False,
+        "response_version": VERSION, "preview_source_binding": manifest,
+        "specification_sha256": content_hash(specification), "counts": counts,
+        "retention": {"policy_status": "proposed_not_adopted", "trajectory_index": 0,
+            "candidate_count": len(retained_candidates), "reference_count": len(retained_references),
+            "combined_full_field_count": len(retained_candidates) + len(retained_references),
+            "candidate_identities": retained_candidates, "reference_keys": retained_references,
+            "compact_diagnostics": "every declared candidate and deduplicated reference; missing profiles when present"},
+        "experiments": result, "references": list(references.values()),
+        "scientific_fits_performed": 0, "analysis_performed": False})
