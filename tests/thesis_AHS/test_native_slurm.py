@@ -375,6 +375,9 @@ def test_exact_commands_environment_and_shell_syntax(rig):
     assert "'/reviewed/source root/codebase'" in script and "env -i" in script
     assert 'SLURM_JOB_ID="$SLURM_JOB_ID"' in script
     environment = command_environment(declaration)
+    assert environment["PATH"] == "/usr/local_host/bin:/opt/slurm/current/bin:/usr/bin:/bin"
+    assert "export PATH=" + environment["PATH"] in script
+    assert "env -i PATH=" + environment["PATH"] in script
     assert all(environment[k].startswith(declaration["paths"]["cache_root"]) for k in ("HOME", "TMPDIR", "TEMP", "TMP", "MPLCONFIGDIR", "XDG_CACHE_HOME", "PIP_CACHE_DIR"))
     assert "LD_LIBRARY_PATH" not in environment and "PYTHONHOME" not in environment
     bash = shutil.which("bash")

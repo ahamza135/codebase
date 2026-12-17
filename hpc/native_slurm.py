@@ -96,7 +96,7 @@ def validate_chunk(chunk, declaration):
 def command_environment(declaration):
     """Small process-local environment; never inherit Python/module/LD overrides."""
     paths = declaration["paths"]
-    return {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC",
+    return {"PATH": "/usr/local_host/bin:/opt/slurm/current/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC",
             "PYTHONPATH": paths["source_root"], "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
             "MPLBACKEND": "Agg", "QT_QPA_PLATFORM": "offscreen", "PYVISTA_OFF_SCREEN": "true", "PYTHONUNBUFFERED": "1",
             "HOME": paths["cache_root"] + "/home", "TMPDIR": paths["cache_root"] + "/tmp",
