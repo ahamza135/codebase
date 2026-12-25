@@ -194,3 +194,291 @@ def test_reference_merge_builds_one_bound_barrier_and_reports_exact_missing(full
     assert saved['verified']==5039
     assert [r['reference_key'] for r in saved['missing_or_corrupt']]==[missing_key[0]]
     assert saved['automatic_retry'] is False
+
+
+# Exact archival row checks remain separate from derived physical diagnostics.
+@pytest.fixture
+def original_row_pair():
+    problem = {'num_vars': 2, 'names': ['log10_smoothing', 'log2_a_z'],
+               'bounds': [[2.0, 4.0], [-1.0, 1.0]]}
+    source = {'experiment_id': 'synthetic_tps_rep0', 'run_id': 3,
+              'row_index': 2, 'trajectory_index': 0, 'step_index': 2,
+              'ordered_design_values': [3.2, 0.19999999999999996],
+              'ordered_physical_values': [['kernel', 'thin_plate_spline'],
+                  ['degree', 1], ['epsilon', None], ['neighbors', None],
+                  ['smoothing', 1584.893192461114], ['a_z', 1.1486983549970349]]}
+    row = {key: deepcopy(source[key]) for key in ('row_index', 'trajectory_index',
+           'step_index', 'ordered_design_values', 'ordered_physical_values')}
+    row['task'] = {'experiment_id': source['experiment_id'], 'run_id': source['run_id'],
+                   'design_problem': deepcopy(problem),
+                   'design_values': dict(zip(problem['names'], source['ordered_design_values']))}
+    return source, row, problem
+
+
+def test_original_row_exact_comparisons_pass(original_row_pair):
+    source, row, problem = original_row_pair
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    assert result['equivalent'] is True
+    for name in ('ordered_design_values', 'row_index', 'trajectory_index',
+                 'step_index', 'experiment_id', 'run_id', 'factor_definitions', 'physical_values'):
+        assert result['checks'][name] is True
+    physical = result['physical']
+    assert physical['field_order_equal'] is True
+    assert physical['preview_sha256'] == content_hash(source['ordered_physical_values'])
+    assert physical['actual_sha256'] == content_hash(row['ordered_physical_values'])
+    assert physical['differences'] == []
+
+
+@pytest.mark.parametrize('name', ['ordered_design_values', 'row_index', 'trajectory_index',
+                                  'step_index', 'experiment_id', 'run_id'])
+def test_original_row_identifies_individual_exact_mismatch(original_row_pair, name):
+    import math
+    source, row, problem = original_row_pair
+    if name == 'ordered_design_values':
+        # Even a single representable step in an input coordinate is forbidden.
+        row[name][0] = math.nextafter(row[name][0], math.inf)
+    elif name in ('experiment_id', 'run_id'):
+        row['task'][name] = 'different_rep0' if name == 'experiment_id' else 4
+    else:
+        row[name] += 1
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    assert result['equivalent'] is False
+    assert result['checks'][name] is False
+    assert result['checks']['physical_values'] is True
+
+
+@pytest.mark.parametrize('mutation', ['factor_order', 'bounds', 'num_vars'])
+def test_original_row_factor_definitions_remain_exact(original_row_pair, mutation):
+    import math
+    source, row, problem = original_row_pair
+    changed = row['task']['design_problem']
+    if mutation == 'factor_order':
+        changed['names'].reverse()
+    elif mutation == 'bounds':
+        changed['bounds'][0][0] = math.nextafter(changed['bounds'][0][0], math.inf)
+    else:
+        changed['num_vars'] = 3
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    assert result['equivalent'] is False
+    assert result['checks']['factor_definitions'] is False
+
+
+def test_original_row_physical_field_order_remains_exact(original_row_pair):
+    source, row, problem = original_row_pair
+    row['ordered_physical_values'][0:2] = reversed(row['ordered_physical_values'][0:2])
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    assert result['equivalent'] is False
+    assert result['checks']['physical_values'] is False
+    assert result['physical']['field_order_equal'] is False
+
+
+@pytest.mark.parametrize('field,value', [
+    ('degree', 1.0), ('degree', 2), ('kernel', 'cubic'), ('epsilon', 0.0),
+    ('smoothing', '1584.893192461114'), ('smoothing', float('nan')),
+    ('smoothing', float('inf')), ('smoothing', float('-inf')),
+])
+def test_original_row_rejects_physical_type_category_and_nonfinite_changes(original_row_pair, field, value):
+    source, row, problem = original_row_pair
+    for pair in row['ordered_physical_values']:
+        if pair[0] == field:
+            pair[1] = value
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    assert result['equivalent'] is False
+    assert result['checks']['physical_values'] is False
+    differences = [item for item in result['physical']['differences'] if item['field'] == field]
+    assert differences
+    assert all(item['accepted'] is False and item['reason'] for item in differences)
+
+
+@pytest.mark.parametrize('mutation', ['missing', 'extra', 'renamed', 'duplicate'])
+def test_original_row_rejects_physical_field_inventory_changes(original_row_pair, mutation):
+    source, row, problem = original_row_pair
+    physical = row['ordered_physical_values']
+    if mutation == 'missing':
+        physical.pop()
+    elif mutation == 'extra':
+        physical.append(['unreviewed_setting', 1.0])
+    elif mutation == 'renamed':
+        physical[-1][0] = 'renamed_a_z'
+    else:
+        physical.append(deepcopy(physical[-1]))
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    assert result['equivalent'] is False
+    assert result['checks']['physical_values'] is False
+    assert result['physical']['field_order_equal'] is False
+
+
+def test_original_row_reports_one_ulp_derived_float_without_silent_acceptance(original_row_pair):
+    import math
+    source, row, problem = original_row_pair
+    original = row['ordered_physical_values'][-1][1]
+    actual = math.nextafter(original, math.inf)
+    row['ordered_physical_values'][-1][1] = actual
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    assert result['equivalent'] is False
+    assert result['checks']['physical_values'] is False
+    assert result['physical']['preview_sha256'] != result['physical']['actual_sha256']
+    difference, = result['physical']['differences']
+    assert difference['field'] == 'a_z'
+    assert difference['preview_type'] == difference['actual_type'] == 'float'
+    assert difference['preview'] == original
+    assert difference['actual'] == actual
+    assert difference['absolute_difference'] == actual - original
+    assert difference['relative_difference'] == pytest.approx((actual - original) / max(abs(original), abs(actual)))
+    assert difference['ulp_distance'] == 1
+    assert difference['accepted'] is False
+    assert difference['reason']
+
+
+@pytest.mark.parametrize('name', ['ordered_design_values', 'row_index', 'trajectory_index',
+                                  'step_index', 'experiment_id', 'run_id', 'factor_definitions'])
+def test_original_row_failed_exact_checks_retain_values_and_hashes(original_row_pair, name):
+    import math
+    source, row, problem = original_row_pair
+    if name == 'ordered_design_values':
+        row[name][0] = math.nextafter(row[name][0], math.inf)
+        preview, actual = source[name], row[name]
+    elif name in ('experiment_id', 'run_id'):
+        row['task'][name] = 'different_rep0' if name == 'experiment_id' else 4
+        preview, actual = source[name], row['task'][name]
+    elif name == 'factor_definitions':
+        row['task']['design_problem']['bounds'][0][0] = math.nextafter(problem['bounds'][0][0], math.inf)
+        preview, actual = problem, row['task']['design_problem']
+    else:
+        row[name] += 1
+        preview, actual = source[name], row[name]
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    detail = result['failed_check_details'][name]
+    assert detail['preview'] == preview
+    assert detail['actual'] == actual
+    assert detail['preview_sha256'] == content_hash(preview)
+    assert detail['actual_sha256'] == content_hash(actual)
+    assert detail['preview_sha256'] != detail['actual_sha256']
+    assert 'physical_values' not in result['failed_check_details']
+    if name == 'ordered_design_values':
+        assert detail['preview'][0] == 3.2
+        assert detail['actual'][0] == math.nextafter(3.2, math.inf)
+
+
+def test_original_row_structural_review_is_sealed_unique_and_preserves_no_fit_output(original_row_pair, tmp_path):
+    from thesis_AHS.native_response_catalog import check_seal
+    source, row, problem = original_row_pair
+    row['task']['run_id'] = 4
+    comparison = blocks.compare_original_row(source, row, expected_problem=problem)
+    issue = {'component': 'reference_grouping', 'reason': 'synthetic'}
+    output = tmp_path / 'untouched_campaign'
+    first = blocks._comparison_review(output, [comparison], structural_issue=issue)
+    first_bytes = Path(first).read_bytes()
+    second = blocks._comparison_review(output, [comparison], structural_issue=issue)
+    assert first != second
+    assert Path(first).name == Path(second).name == 'Issues.json'
+    assert Path(first).read_bytes() == first_bytes
+    assert not output.exists()
+    for path in (first, second):
+        saved = read_json(path)
+        check_seal(saved)
+        assert saved['fits_performed'] == 0
+        assert saved['mismatches'] == [comparison]
+        assert saved['structural_issue'] == issue
+
+
+@pytest.mark.parametrize('nonfinite', [float('nan'), float('inf'), float('-inf')])
+def test_original_row_nonfinite_diagnostics_remain_strict_json_serializable(original_row_pair, nonfinite):
+    import json
+    source, row, problem = original_row_pair
+    row['ordered_design_values'][0] = nonfinite
+    row['ordered_physical_values'][-1][1] = nonfinite
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    assert result['equivalent'] is False
+    assert result['checks']['ordered_design_values'] is False
+    assert result['checks']['physical_values'] is False
+    detail = result['failed_check_details']['ordered_design_values']
+    assert detail['actual_sha256'] is None
+    assert isinstance(detail['actual'][0], str)
+    physical, = result['physical']['differences']
+    assert physical['field'] == 'a_z'
+    assert physical['actual_type'] == 'float'
+    assert isinstance(physical['actual'], str)
+    assert physical['absolute_difference'] is None
+    assert physical['accepted'] is False
+    encoded = json.dumps(result, allow_nan=False, sort_keys=True)
+    assert json.loads(encoded) == result
+
+
+
+def test_preparation_comparison_report_readback_bound(full_plan, tmp_path):
+    plan = deepcopy(full_plan)
+    plan['paths']['run_manifest'] = str(tmp_path / 'Run_Manifest.json')
+    comparison_path = tmp_path / 'Preparation_Comparisons.json'
+    publish(comparison_path, sealed({'rows_checked': 7680, 'fits_performed': 0}))
+    plan['comparison_report_sha256'] = digest(comparison_path)
+    plan = sealed(plan)
+    plan_path = tmp_path / 'Plan.json'
+    publish(plan_path, plan)
+    assert blocks.load_plan(plan_path, digest(plan_path)) == plan
+    comparison_path.write_bytes(comparison_path.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='Preparation comparison report changed'):
+        blocks.load_plan(plan_path, digest(plan_path))
+
+
+# First CLAIX difference of job 7074168 (OK Gaussian rep0, run 59) and the measured maxima.
+@pytest.fixture
+def kriging_row_pair(original_row_pair):
+    source, row, problem = original_row_pair
+    values = [['range', 569.771915455226], ['nugget', 0.05], ['range_spacing_ratio', 9.553487342143173],
+              ['realized_mean_data_spacing', 59.64020227491741]]
+    for item in (source, row):
+        item['ordered_physical_values'] = deepcopy(values)
+    return source, row, problem
+
+
+def _set_physical(row, field, value):
+    next(pair for pair in row['ordered_physical_values'] if pair[0] == field)[1] = value
+
+
+def test_observed_linux_range_and_spacing_are_accepted_and_reported(kriging_row_pair):
+    source, row, problem = kriging_row_pair
+    _set_physical(row, 'range', 569.7719154552261)
+    _set_physical(row, 'realized_mean_data_spacing', 59.640202274917414)
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    assert result['equivalent'] is True
+    assert result['physical']['preview_sha256'] != result['physical']['actual_sha256']
+    assert [(d['field'], d['accepted'], d['ulp_distance']) for d in result['physical']['differences']] == [
+        ('range', True, 1), ('realized_mean_data_spacing', True, 1)]
+    assert row['ordered_physical_values'][0][1] == 569.7719154552261
+
+
+@pytest.mark.parametrize('field,base,delta,accepted', [
+    ('range', 3000., 9.094947017729282e-13, True), ('range', 3000., -9.094947017729282e-13, True),
+    ('realized_mean_data_spacing', 69., 2.842170943040401e-14, True),
+    ('range', 3000., 1e-11, False), ('realized_mean_data_spacing', 69., 1e-11, False),
+    ('range_spacing_ratio', 9.5, 1e-14, False), ('nugget', 0.05, 1e-16, False)])
+def test_only_range_and_spacing_have_a_bounded_equivalence(kriging_row_pair, field, base, delta, accepted):
+    source, row, problem = kriging_row_pair
+    _set_physical(source, field, base)
+    _set_physical(row, field, base + delta)
+    assert base + delta != base
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    difference, = result['physical']['differences']
+    assert difference['field'] == field
+    assert difference['accepted'] is accepted and result['equivalent'] is accepted
+
+
+@pytest.mark.parametrize('field', ['range', 'realized_mean_data_spacing'])
+@pytest.mark.parametrize('value', [570, '570.0', None, True, float('nan'), float('inf'), float('-inf')])
+def test_bounded_fields_still_require_finite_floats(kriging_row_pair, field, value):
+    source, row, problem = kriging_row_pair
+    _set_physical(source, field, 570.)
+    _set_physical(row, field, value)
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    difference, = result['physical']['differences']
+    assert difference['accepted'] is False and result['equivalent'] is False
+
+
+def test_accepted_rounding_does_not_mask_another_mismatch(kriging_row_pair):
+    source, row, problem = kriging_row_pair
+    _set_physical(row, 'range', 569.7719154552261)
+    row['task']['run_id'] = 4
+    result = blocks.compare_original_row(source, row, expected_problem=problem)
+    assert result['checks']['physical_values'] is True
+    assert result['checks']['run_id'] is False and result['equivalent'] is False

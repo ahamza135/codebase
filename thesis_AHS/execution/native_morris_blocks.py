@@ -49,6 +49,123 @@ def partition(items,size=100):
     return [items[i:i+size] for i in range(0,len(items),size)]
 
 
+
+# Archive-vs-platform check only: absolute bounds (model length units, rtol=0) for the
+# two derived floats. Job 7074168 measured maxima of 9.1e-13 (range) and 2.8e-14
+# (spacing); 2e-12 is the CROSS_PLATFORM_ATOL already used for these fields in
+# validation/finalize_morris_v2.py. Every other field stays exact, and the actual
+# platform values are the ones that are kept and executed.
+PHYSICAL_EQUIVALENCE = {'range': 2e-12, 'realized_mean_data_spacing': 2e-12}
+
+
+def _json_digest(value):
+    try:
+        return content_hash(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def _diagnostic_value(value):
+    import math
+    if type(value) is float and not math.isfinite(value):
+        return repr(value)
+    if isinstance(value, list):
+        return [_diagnostic_value(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _diagnostic_value(v) for k, v in value.items()}
+    return value
+
+
+def _exact_json(left, right):
+    digest = _json_digest(left)
+    return digest is not None and digest == _json_digest(right)
+
+
+def _ulp_distance(left, right):
+    import struct
+    def ordered(value):
+        bits = struct.unpack('>Q', struct.pack('>d', value))[0]
+        return (~bits & ((1 << 64)-1)) if bits >> 63 else bits | (1 << 63)
+    return abs(ordered(left)-ordered(right))
+
+
+def compare_original_row(source, row, expected_problem=None):
+    """Keep exact input/order checks separate from physical-value diagnostics."""
+    import math
+    task = row.get('task', {})
+    checks = {name: name in source and name in row and _exact_json(source[name], row[name])
+              for name in ('ordered_design_values', 'row_index', 'trajectory_index', 'step_index')}
+    checks.update({name: name in source and name in task and _exact_json(source[name], task[name])
+                   for name in ('experiment_id', 'run_id')})
+    checks['factor_definitions'] = (expected_problem is None or
+        _exact_json(expected_problem, task.get('design_problem')))
+    old, new = source.get('ordered_physical_values'), row.get('ordered_physical_values')
+    def fields(value):
+        if not isinstance(value, list) or not all(isinstance(pair, list) and len(pair) == 2
+                and isinstance(pair[0], str) for pair in value):
+            return None
+        names = [pair[0] for pair in value]
+        return names if len(names) == len(set(names)) else None
+    old_names, new_names = fields(old), fields(new)
+    order_equal = old_names is not None and old_names == new_names
+    physical = {'preview_sha256': _json_digest(old), 'actual_sha256': _json_digest(new),
+                'field_order_equal': order_equal, 'preview_field_order': old_names,
+                'actual_field_order': new_names, 'differences': []}
+    if old_names is None or new_names is None:
+        physical['differences'].append({'field': '<structure>', 'accepted': False,
+            'reason': 'Physical values require unique, ordered [name, value] pairs'})
+    else:
+        actual = dict(new)
+        for name, a in old:
+            if name not in actual:
+                physical['differences'].append({'field': name, 'accepted': False, 'reason': 'Missing physical field'})
+                continue
+            b = actual[name]
+            if type(a) is type(b) and _exact_json(a, b):
+                continue
+            detail = {'field': name, 'preview_type': type(a).__name__, 'actual_type': type(b).__name__,
+                      'preview': _diagnostic_value(a), 'actual': _diagnostic_value(b), 'absolute_difference': None,
+                      'relative_difference': None, 'ulp_distance': None, 'accepted': False,
+                      'reason': 'Exact physical value or JSON type differs'}
+            if type(a) is float and type(b) is float:
+                if math.isfinite(a) and math.isfinite(b):
+                    delta = abs(a-b)
+                    detail.update(absolute_difference=delta,
+                        relative_difference=delta/max(abs(a), abs(b)) if a or b else 0.,
+                        ulp_distance=_ulp_distance(a, b), preview_hex=a.hex(), actual_hex=b.hex())
+                    if name in PHYSICAL_EQUIVALENCE and delta <= PHYSICAL_EQUIVALENCE[name]:
+                        detail.update(accepted=True, reason='Within reviewed derived-float bound')
+                else:
+                    detail['reason'] = 'Nonfinite physical value'
+            physical['differences'].append(detail)
+        for name in (name for name in new_names if name not in old_names):
+            physical['differences'].append({'field': name, 'accepted': False, 'reason': 'Unexpected physical field'})
+    checks['physical_values'] = order_equal and all(d['accepted'] for d in physical['differences'])
+    failed_details = {}
+    for name, ok in checks.items():
+        if ok or name == 'physical_values':
+            continue
+        if name == 'factor_definitions':
+            a, b = expected_problem, task.get('design_problem')
+        else:
+            a = source.get(name)
+            b = (task if name in ('experiment_id', 'run_id') else row).get(name)
+        failed_details[name] = {'preview': _diagnostic_value(a), 'actual': _diagnostic_value(b),
+            'preview_sha256': _json_digest(a), 'actual_sha256': _json_digest(b)}
+    return {'experiment_id': source.get('experiment_id'), 'run_id': source.get('run_id'),
+            'checks': checks, 'failed_check_details': failed_details,
+            'equivalent': all(checks.values()), 'physical': physical}
+
+
+def _comparison_review(output, comparisons, *, structural_issue=None):
+    import uuid
+    path = Path(output).parent/'preparation_reviews'/('row_comparison_'+uuid.uuid4().hex)/'Issues.json'
+    publish(path, sealed({'schema': 'task10b_full_row_comparison_review_v1',
+        'fits_performed': 0, 'physical_equivalence_policy': PHYSICAL_EQUIVALENCE,
+        'mismatches': comparisons, 'structural_issue': structural_issue}))
+    return path
+
+
 def prepare_plan(preview,manifest_path,runtime_path,dependency_lock,cache_binding_path,output,*,
                  source_root,python_path,block_size=100,validation_only=False):
     """Verify archival full design once and bind actual resolved states once."""
@@ -81,25 +198,35 @@ def prepare_plan(preview,manifest_path,runtime_path,dependency_lock,cache_bindin
         raise ValueError('Local validation requires explicitly synthetic, non-executable environment evidence')
     entries=[]; references={}; mapping={}; reverse={}; unit_cache={}
     candidate_fits=Counter(); reference_fits=set(); observation_differences=[]
+    row_mismatches=[]; physical_differences=[]; rows_checked=0
     for original in verified['experiments']:
         config=original['configuration']; rows=[]
         for source in original['rows']:
             values=dict(zip(original['problem']['names'],source['ordered_design_values']))
             state=resolve_state(config,values,unit_cache=unit_cache)
             row=compact_row(state,source['run_id'],manifest); task=row['task']
-            if (source['ordered_design_values']!=row['ordered_design_values'] or source['row_index']!=row['row_index']
-                    or source['trajectory_index']!=row['trajectory_index'] or source['step_index']!=row['step_index']
-                    or source['experiment_id']!=task['experiment_id']
-                    or content_hash(source['ordered_physical_values'])!=content_hash(row['ordered_physical_values'])):
-                raise ValueError('Original full design/ID/trajectory order differs')
+            comparison=compare_original_row(source,row,expected_problem=original['problem'])
+            rows_checked+=1
+            if not comparison['equivalent']:
+                row_mismatches.append(comparison)
+            elif comparison['physical']['preview_sha256']!=comparison['physical']['actual_sha256']:
+                physical_differences.append(comparison)
             old,key=source['reference_key'],task['reference_key']
             if (old in mapping and mapping[old]!=key) or (key in reverse and reverse[key]!=old):
-                raise ValueError('Original reference grouping changed')
+                issue=_comparison_review(output,row_mismatches+physical_differences,structural_issue={
+                    'component':'reference_grouping','experiment_id':task['experiment_id'],'run_id':task['run_id'],
+                    'preview_reference_key':old,'actual_reference_key':key,
+                    'previous_actual_key':mapping.get(old),'previous_preview_key':reverse.get(key)})
+                raise ValueError(f'Original reference grouping changed; exact diagnostics={issue}')
             mapping[old]=key; reverse[key]=old; identity=[task['experiment_id'],task['run_id']]
             if key not in references:
                 references[key]={'reference_key':key,'binding':task['reference_binding'],'dependents':[],'representative':identity}
             if references[key]['binding']!=task['reference_binding']:
-                raise ValueError('Shared reference binds different actual observations/geometry/grid')
+                issue=_comparison_review(output,row_mismatches+physical_differences,structural_issue={
+                    'component':'within_linux_reference_binding','experiment_id':task['experiment_id'],
+                    'run_id':task['run_id'],'reference_key':key,
+                    'previous_binding':references[key]['binding'],'actual_binding':task['reference_binding']})
+                raise ValueError(f'Shared reference binds different actual observations/geometry/grid; exact diagnostics={issue}')
             references[key]['dependents'].append(identity)
             actual_obs=task['reference_binding']['data']['observations_sha256']
             if actual_obs!=source['observations_sha256']:
@@ -117,6 +244,14 @@ def prepare_plan(preview,manifest_path,runtime_path,dependency_lock,cache_bindin
             condition_id=entry['condition_id'],variogram=entry['variogram'],replicate_id=entry['replicate_id'],
             source_manifest_sha256=manifest['manifest_sha256'])
         entries.append({'entry':entry,'problem':problem,'design':design,'binding':eb})
+    if row_mismatches:
+        issue=_comparison_review(output,row_mismatches)
+        failed=sorted({name for row in row_mismatches for name,ok in row['checks'].items() if not ok})
+        raise ValueError(f'Original full design/ID/trajectory order differs: {len(row_mismatches)} rows; '
+                         f'failed checks={failed}; exact diagnostics={issue}')
+    comparison_report=sealed({'schema':'task10b_full_row_comparisons_v1','rows_checked':rows_checked,
+        'all_exact_input_checks_passed':True,'physical_equivalence_policy':PHYSICAL_EQUIVALENCE,
+        'accepted_physical_differences':physical_differences,'fits_performed':0})
     if (len(entries)!=21 or sum(len(e['entry']['rows']) for e in entries)!=7680 or len(references)!=5040
             or len(mapping)!=5040 or set(candidate_fits)&reference_fits):
         raise ValueError('Full counts or candidate/reference fit separation differs')
@@ -135,6 +270,7 @@ def prepare_plan(preview,manifest_path,runtime_path,dependency_lock,cache_bindin
         raise ValueError('Duplicate/colliding task or fit slot')
     output.mkdir(parents=True,exist_ok=False); (output/'logs').mkdir()
     publish(paths['specification'],spec); publish(paths['run_manifest'],run_manifest)
+    comparison_path=output/'Preparation_Comparisons.json'; publish(comparison_path,comparison_report)
     row_index={(r['task']['experiment_id'],r['task']['run_id']):r for e in entries for r in e['entry']['rows']}
     configs={e['entry']['experiment_id']:e['entry']['configuration'] for e in entries}; phase_blocks={}
     for phase in ('reference','candidate'):
@@ -154,6 +290,7 @@ def prepare_plan(preview,manifest_path,runtime_path,dependency_lock,cache_bindin
         'preparation_mode':mode,'binding':binding,'paths':paths,'catalog_sha256':run_manifest['identity_sha256'],
         'run_manifest_sha256':digest(paths['run_manifest']),'specification_sha256':content_hash(spec),
         'preview_identity_sha256':verified['summary']['complete_preview_identity_sha256'],
+        'comparison_report_sha256':digest(comparison_path),
         'reference_keys_sha256':content_hash(list(references)),'counts':COUNTS,'phase_blocks':phase_blocks,
         'resources':{'account':'default','partition':'c23ms','cpus_per_task':1,'memory_mib':8192,'walltime_seconds':3600},
         'limits':{'max_tasks_per_block':block_size,'max_running_jobs':8,'max_fits':12720,'max_jobs':sum(len(v) for v in phase_blocks.values())},
@@ -167,7 +304,8 @@ def prepare_plan(preview,manifest_path,runtime_path,dependency_lock,cache_bindin
         'counts':COUNTS,'array_tasks':{k:len(v) for k,v in phase_blocks.items()},'wall_seconds':time.perf_counter()-started,
         'peak_process_rss_bytes':peak_rss_bytes(),'fits_performed':0,'preparation_mode':mode,
         'repeated_physical_candidate_states_retained':sum(n-1 for n in candidate_fits.values()),
-        'observation_identity_difference_count':len(observation_differences)}
+        'observation_identity_difference_count':len(observation_differences),
+        'physical_equivalence_difference_rows':len(physical_differences)}
     publish(output/'Preparation_Measurements.json',report)
     return report
 
@@ -186,6 +324,8 @@ def validate_plan(plan):
         raise ValueError('Reviewed campaign resource ceilings exceeded')
     partition([],limits['max_tasks_per_block'])
     hashes=[plan[k] for k in ('catalog_sha256','run_manifest_sha256','specification_sha256','reference_keys_sha256')]
+    if 'comparison_report_sha256' in plan:
+        hashes.append(plan['comparison_report_sha256'])
     for value in hashes+[plan['binding'][k] for k in BINDING_KEYS]:
         if not isinstance(value,str) or not re.fullmatch(r'[0-9a-f]{64}',value):
             raise ValueError('Exact campaign/source/runtime identity required')
@@ -216,7 +356,12 @@ def validate_plan(plan):
 def load_plan(path,expected_sha256=None):
     if expected_sha256 is not None and digest(path)!=expected_sha256:
         raise ValueError('Plan file changed')
-    return validate_plan(read_json(path))
+    plan=validate_plan(read_json(path))
+    if 'comparison_report_sha256' in plan:
+        report=Path(plan['paths']['run_manifest']).with_name('Preparation_Comparisons.json')
+        if digest(report)!=plan['comparison_report_sha256']:
+            raise ValueError('Preparation comparison report changed')
+    return plan
 
 
 def verify_plan_runtime(plan,*,specification=None):
