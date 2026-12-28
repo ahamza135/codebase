@@ -19,6 +19,8 @@ from thesis_AHS.storage import PROJECT_ROOT, atomic_write, csv_bytes, json_bytes
 
 FORMAT="expanded_morris_campaign_v1"
 PURPOSE="expanded_morris_design"
+# 0-2: Morris campaign; 101-124: tuning cases; 201-248: held-out cases.
+DECLARED_REPLICATES=frozenset((0,1,2,*range(101,125),*range(201,249)))
 DEFAULT_CONFIG=PROJECT_ROOT/"configs/morris_expanded_schema_v2_v1.json"
 DEFAULT_CALIBRATION=PROJECT_ROOT/"configs/validation/claix_schema_v2_pilot_calibration.json"
 VALIDATED_REVISION="82af1b7f898b2409eb8ee53eebdaf80e8f404804"
@@ -111,8 +113,8 @@ def validate_experiment(raw):
         raise ValueError("Require approved one-CPU normal-partition resources, headless thread limits and no execution authorization.")
     if config["sampling"]["candidate_count"] != 64 or config["replication"]["master_seed"] != 0:
         raise ValueError("candidate_count=64 and master_seed=0 must stay fixed.")
-    if type(config["replication"]["replicate_id"]) is not int or config["replication"]["replicate_id"] not in (0,1,2):
-        raise ValueError("Only matched replicate IDs 0,1,2 are declared.")
+    if type(config["replication"]["replicate_id"]) is not int or config["replication"]["replicate_id"] not in DECLARED_REPLICATES:
+        raise ValueError("Only replicate IDs 0-2 (Morris), 101-124 (tuning) and 201-248 (held-out) are declared.")
     if config["fixed"] != ({} if method=="rbf" else {"sill":1.}): raise ValueError("Only Kriging sill=1 is fixed outside the declared conditions.")
     _canonical_template(config)  # Includes minimum observation counts and method-specific constraints.
     geometry_domain_proof(config["geometry"],config["factors"],config["fixed"])

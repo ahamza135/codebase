@@ -115,6 +115,55 @@ class UnsupportedNativeInterpolation(ValueError):
     """An archived capability has no equivalent in the pinned native backend."""
 
 
+WBGEO_DEFAULT = "wbgeo_default"
+# WBGeo's own kriging default variogram is Gaussian; TPS is its default kernel.
+WBGEO_DEFAULT_CONDITIONS = (("rbf", {"kernel": "thin_plate_spline", "degree": 1}),
+                            ("ordinary_kriging", {"variogram_model": "gaussian"}),
+                            ("universal_kriging", {"variogram_model": "gaussian", "drift_terms": ["regional_linear"]}))
+
+
+def _wbgeo_default_values(method, context):
+    """Values from WBGeo's own default functions; no number is copied here."""
+    from core.structural_modeling_components.interpolator_functions import interpolator_parameters as native
+    function = {"rbf": native.default_rbf_params, "ordinary_kriging": native.default_ok_params,
+                "universal_kriging": native.default_uk_params}[method]
+    return function(native.InterpolationContext(**context)).model_dump()
+
+
+def _context_record(context):
+    return {**context.model_dump(), "data_scale": list(context.data_scale)}
+
+
+def wbgeo_default_candidate(definition, coordinates):
+    """The explicit candidate kind for WBGeo's defaults on these observations.
+
+    The context comes from the WBGeo group method itself. Study ranges do not
+    apply to this kind; every other candidate keeps the existing limits.
+    """
+    from core.structural_modeling_components.structural_objects.structural_objects import StructuralGroup
+    validate_definition(definition)
+    method, conditions = definition["method"], dict(definition["conditions"])
+    if (method, conditions) not in WBGEO_DEFAULT_CONDITIONS:
+        raise ValueError("WBGeo defaults exist only for TPS degree 1, OK Gaussian and UK Gaussian.")
+    group = StructuralGroup(name="wbgeo_default_context")
+    group.update_interpolation_context(coordinates)
+    context = _context_record(group.context)
+    return {"candidate_kind": WBGEO_DEFAULT, "method": method, "conditions": conditions, "context": context,
+            "physical_values": _wbgeo_default_values(method, context), "production_bounds_approved": False}
+
+
+def _wbgeo_default_configuration(resolved):
+    if (set(resolved) != {"candidate_kind", "method", "conditions", "context", "physical_values", "production_bounds_approved"}
+            or resolved["candidate_kind"] != WBGEO_DEFAULT
+            or (resolved["method"], resolved["conditions"]) not in WBGEO_DEFAULT_CONDITIONS):
+        raise ValueError("Unknown candidate kind or WBGeo default condition.")
+    if resolved["physical_values"] != _wbgeo_default_values(resolved["method"], resolved["context"]):
+        raise ValueError("Stored values differ from WBGeo's own defaults for the stored context.")
+    return {"backend_parameters": dict(resolved["physical_values"]),
+            "metadata": {"execution_contract": "native_wbgeo_own_defaults_v1", "candidate_kind": WBGEO_DEFAULT,
+                         "context": dict(resolved["context"]), "production_authorized": False}}
+
+
 def native_backend_configuration(resolved):
     """Translate historical physical inputs without changing their archived meaning.
 
@@ -125,6 +174,8 @@ def native_backend_configuration(resolved):
     Returned metadata must accompany any new standalone diagnostic result.
     Frozen campaign execution still requires its original provenance certificate.
     """
+    if "candidate_kind" in resolved:
+        return _wbgeo_default_configuration(resolved)
     method = resolved["method"]
     fixed_keys = ("epsilon", "neighbors") if method == "rbf" else ("neighbors",)
     definition = {"method": method, "conditions": resolved["conditions"],
@@ -231,7 +282,13 @@ def run_interpolation_v2(resolved, surface_points, *, grid_extent, grid_resoluti
     frame = general.build_structural_frame(input_data_elements=data, grid=grid)
     group = _get_group(frame)
     group.set_interpolation_method(METHODS[resolved["method"]])
-    group.configure_interpolation_params(**settings)
+    if resolved.get("candidate_kind") == WBGEO_DEFAULT:
+        # Exact comparison with what the group derived itself; nothing is set.
+        if (_context_record(group.context) != resolved["context"]
+                or group.get_interpolation_params().model_dump() != settings):
+            raise ValueError("WBGeo group defaults differ from the stored default candidate.")
+    else:
+        group.configure_interpolation_params(**settings)
     result = general.compute_structural_model(frame, extract_meshes=False, verbose=False)
     frame = result.structural_frame
     group = _get_group(frame)
