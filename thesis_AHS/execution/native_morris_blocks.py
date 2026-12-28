@@ -10,14 +10,15 @@ from pathlib import Path
 import sys
 import time
 
+from thesis_AHS.execution.block_campaigns import CASE_SCHEMA, MORRIS, MORRIS_SCHEMA, campaign_for
 from thesis_AHS.execution.response_transactions import digest, publish
 from thesis_AHS.native_response_catalog import check_seal, sealed
 from thesis_AHS.response_contract import content_hash
 from thesis_AHS.storage import read_json, utc_now
 
-SCHEMA = 'task10b_full_morris_blocks_v1'
-RUN_SCHEMA = 'task10b_full_run_manifest_v1'
-COUNTS = {'experiments':21, 'candidate':7680, 'reference':5040}
+SCHEMA = MORRIS_SCHEMA
+RUN_SCHEMA = MORRIS.run_schema
+COUNTS = MORRIS.counts
 BINDING_KEYS = ('source_manifest_sha256','environment_sha256','dependency_lock_sha256','installed_runtime_sha256')
 
 
@@ -166,17 +167,9 @@ def _comparison_review(output, comparisons, *, structural_issue=None):
     return path
 
 
-def prepare_plan(preview,manifest_path,runtime_path,dependency_lock,cache_binding_path,output,*,
-                 source_root,python_path,block_size=100,validation_only=False):
-    """Verify archival full design once and bind actual resolved states once."""
-    import numpy as np
-    from thesis_AHS.candidate_design import proposed_specification
-    from thesis_AHS.execution.prepare_morris_pilot import read_existing_preview,_fit_key
-    from thesis_AHS.morris_campaign_v2 import resolve_state
-    from thesis_AHS.response_analysis import experiment_binding
-    from thesis_AHS.execution.native_campaign_worker import peak_rss_bytes
-    started=time.perf_counter(); partition([],block_size)
-    spec=proposed_specification(); verified=read_existing_preview(preview)
+def bind_runtime(manifest_path,runtime_path,dependency_lock,cache_binding_path,output,*,
+                 source_root,python_path,validation_only,specification):
+    """Source/environment/lock/runtime binding and paths shared by all campaigns."""
     manifest_path=Path(manifest_path).resolve(); manifest=read_json(manifest_path)
     check_seal(manifest,'manifest_sha256'); output=Path(output).resolve()
     binding={'source_manifest_sha256':manifest['manifest_sha256'],'environment_sha256':content_hash(manifest['environment']),
@@ -191,11 +184,46 @@ def prepare_plan(preview,manifest_path,runtime_path,dependency_lock,cache_bindin
         'specification':str(output/'Specification.json'),'run_manifest':str(output/'Run_Manifest.json'),
         'output_root':str(output/'results'),'declaration':str(output/'Authority.json'),'logs':str(output/'logs')}
     mode='validation_only' if validation_only else 'runtime_bound'
-    preliminary={'binding':binding,'paths':paths,'preparation_mode':mode}
     if not validation_only:
-        verify_plan_runtime(preliminary,specification=spec)
+        verify_plan_runtime({'binding':binding,'paths':paths,'preparation_mode':mode},specification=specification)
     elif manifest.get('environment',{}).get('validation_only') is not True:
         raise ValueError('Local validation requires explicitly synthetic, non-executable environment evidence')
+    return manifest,binding,paths,mode,output
+
+
+def publish_blocks(output,tasks,entries,references,run_manifest,binding,block_size,block_schema=MORRIS.block_schema):
+    """Write the immutable shards of both phases; tasks are already in final order."""
+    row_index={(r['task']['experiment_id'],r['task']['run_id']):r for e in entries for r in e['entry']['rows']}
+    configs={e['entry']['experiment_id']:e['entry']['configuration'] for e in entries}; phase_blocks={}
+    for phase in ('reference','candidate'):
+        selected=[t for t in tasks if t['item']['kind']==phase]; blocks=[]
+        for block_id,batch in enumerate(partition(selected,block_size)):
+            rows=[row_index[tuple(t['identity'])] for t in batch]
+            unique_rows=list({(r['task']['experiment_id'],r['task']['run_id']):r for r in rows}.values())
+            keys=list(dict.fromkeys(r['task']['reference_key'] for r in rows))
+            shard=sealed({'schema':block_schema,'phase':phase,'block_id':block_id,
+                'catalog_sha256':run_manifest['identity_sha256'],'source_manifest_sha256':binding['source_manifest_sha256'],
+                'tasks':batch,'rows':unique_rows,'configurations':{r['task']['experiment_id']:configs[r['task']['experiment_id']] for r in unique_rows},
+                'references':[references[k] for k in keys]})
+            path=output/'blocks'/f'{phase}_{block_id:03d}.json'; publish(path,shard)
+            blocks.append({'block_id':block_id,'path':str(path),'sha256':digest(path),'task_count':len(batch)})
+        phase_blocks[phase]=blocks
+    return phase_blocks
+
+
+def prepare_plan(preview,manifest_path,runtime_path,dependency_lock,cache_binding_path,output,*,
+                 source_root,python_path,block_size=100,validation_only=False):
+    """Verify archival full design once and bind actual resolved states once."""
+    import numpy as np
+    from thesis_AHS.candidate_design import proposed_specification
+    from thesis_AHS.execution.prepare_morris_pilot import read_existing_preview,_fit_key
+    from thesis_AHS.morris_campaign_v2 import resolve_state
+    from thesis_AHS.response_analysis import experiment_binding
+    from thesis_AHS.execution.native_campaign_worker import peak_rss_bytes
+    started=time.perf_counter(); partition([],block_size)
+    spec=proposed_specification(); verified=read_existing_preview(preview)
+    manifest,binding,paths,mode,output=bind_runtime(manifest_path,runtime_path,dependency_lock,cache_binding_path,output,
+        source_root=source_root,python_path=python_path,validation_only=validation_only,specification=spec)
     entries=[]; references={}; mapping={}; reverse={}; unit_cache={}
     candidate_fits=Counter(); reference_fits=set(); observation_differences=[]
     row_mismatches=[]; physical_differences=[]; rows_checked=0
@@ -271,21 +299,7 @@ def prepare_plan(preview,manifest_path,runtime_path,dependency_lock,cache_bindin
     output.mkdir(parents=True,exist_ok=False); (output/'logs').mkdir()
     publish(paths['specification'],spec); publish(paths['run_manifest'],run_manifest)
     comparison_path=output/'Preparation_Comparisons.json'; publish(comparison_path,comparison_report)
-    row_index={(r['task']['experiment_id'],r['task']['run_id']):r for e in entries for r in e['entry']['rows']}
-    configs={e['entry']['experiment_id']:e['entry']['configuration'] for e in entries}; phase_blocks={}
-    for phase in ('reference','candidate'):
-        selected=[t for t in tasks if t['item']['kind']==phase]; blocks=[]
-        for block_id,batch in enumerate(partition(selected,block_size)):
-            rows=[row_index[tuple(t['identity'])] for t in batch]
-            unique_rows=list({(r['task']['experiment_id'],r['task']['run_id']):r for r in rows}.values())
-            keys=list(dict.fromkeys(r['task']['reference_key'] for r in rows))
-            shard=sealed({'schema':'task10b_morris_block_v1','phase':phase,'block_id':block_id,
-                'catalog_sha256':run_manifest['identity_sha256'],'source_manifest_sha256':binding['source_manifest_sha256'],
-                'tasks':batch,'rows':unique_rows,'configurations':{r['task']['experiment_id']:configs[r['task']['experiment_id']] for r in unique_rows},
-                'references':[references[k] for k in keys]})
-            path=output/'blocks'/f'{phase}_{block_id:03d}.json'; publish(path,shard)
-            blocks.append({'block_id':block_id,'path':str(path),'sha256':digest(path),'task_count':len(batch)})
-        phase_blocks[phase]=blocks
+    phase_blocks=publish_blocks(output,tasks,entries,references,run_manifest,binding,block_size)
     plan=sealed({'schema':SCHEMA,'campaign_id':'morris_full_20261222','scheduler_user':'fxa08040',
         'preparation_mode':mode,'binding':binding,'paths':paths,'catalog_sha256':run_manifest['identity_sha256'],
         'run_manifest_sha256':digest(paths['run_manifest']),'specification_sha256':content_hash(spec),
@@ -312,20 +326,23 @@ def prepare_plan(preview,manifest_path,runtime_path,dependency_lock,cache_bindin
 
 def validate_plan(plan):
     import re
-    check_seal(plan)
-    if (plan.get('schema')!=SCHEMA or plan.get('counts')!=COUNTS or plan.get('execution_authorized') is not False
+    check_seal(plan); campaign=campaign_for(plan)
+    if (plan.get('counts')!=campaign.counts or plan.get('execution_authorized') is not False
             or plan.get('preparation_mode') not in ('runtime_bound','validation_only') or plan.get('retry_policy')!='none'
             or plan.get('reference_policy')!='all_declared_references_terminal_first'
             or plan.get('retention')!='all_full_fields_and_compact_diagnostics'):
         raise ValueError('Unknown full campaign scope/policy')
     resources,limits=plan['resources'],plan['limits']
     if (resources!={'account':'default','partition':'c23ms','cpus_per_task':1,'memory_mib':8192,'walltime_seconds':3600}
-            or type(limits['max_running_jobs']) is not int or not 1<=limits['max_running_jobs']<=8 or limits['max_fits']!=12720):
+            or type(limits['max_running_jobs']) is not int or not 1<=limits['max_running_jobs']<=8 or limits['max_fits']!=campaign.fits):
         raise ValueError('Reviewed campaign resource ceilings exceeded')
     partition([],limits['max_tasks_per_block'])
     hashes=[plan[k] for k in ('catalog_sha256','run_manifest_sha256','specification_sha256','reference_keys_sha256')]
     if 'comparison_report_sha256' in plan:
         hashes.append(plan['comparison_report_sha256'])
+    if plan['schema']==CASE_SCHEMA:
+        from thesis_AHS.execution.native_case_blocks import validate_case_plan
+        validate_case_plan(plan)
     for value in hashes+[plan['binding'][k] for k in BINDING_KEYS]:
         if not isinstance(value,str) or not re.fullmatch(r'[0-9a-f]{64}',value):
             raise ValueError('Exact campaign/source/runtime identity required')
@@ -341,7 +358,7 @@ def validate_plan(plan):
     if set(plan['phase_blocks'])!={'reference','candidate'}:
         raise ValueError('Exactly two declared phases required')
     for phase,blocks in plan['phase_blocks'].items():
-        expected=[len(v) for v in partition(list(range(COUNTS[phase])),limits['max_tasks_per_block'])]
+        expected=[len(v) for v in partition(list(range(campaign.counts[phase])),limits['max_tasks_per_block'])]
         if [b['task_count'] for b in blocks]!=expected or [b['block_id'] for b in blocks]!=list(range(len(blocks))):
             raise ValueError('Exact contiguous bounded partition required')
         for b in blocks:
@@ -381,11 +398,11 @@ def load_shard(plan,phase,block_id):
     if digest(desc['path'])!=desc['sha256']:
         raise ValueError('Immutable block bytes changed')
     shard=read_json(desc['path']); check_seal(shard)
-    if (shard['schema']!='task10b_morris_block_v1' or shard['phase']!=phase or shard['block_id']!=block_id
+    if (shard['schema']!=campaign_for(plan).block_schema or shard['phase']!=phase or shard['block_id']!=block_id
             or shard['catalog_sha256']!=plan['catalog_sha256'] or shard['source_manifest_sha256']!=plan['binding']['source_manifest_sha256']
             or len(shard['tasks'])!=desc['task_count']):
         raise ValueError('Block/catalog/source identity differs')
-    offset=0 if phase=='reference' else 5040
+    offset=0 if phase=='reference' else campaign_for(plan).reference
     start=offset+sum(d['task_count'] for d in plan['phase_blocks'][phase][:block_id])+1
     if ([t['slot'] for t in shard['tasks']]!=list(range(start,start+len(shard['tasks'])))
             or any(t['item']['kind']!=phase for t in shard['tasks'])):
@@ -429,8 +446,15 @@ class ResolvedCatalog:
         from thesis_AHS.morris_campaign_v2 import resolve_state
         identity=experiment_id,run_id; task=self.task(*identity)
         if self._last is None or self._last[0]!=identity:
-            state=resolve_state(self._configs[experiment_id],task['design_values'],unit_cache=self._unit_cache)
-            if compact_row(state,run_id,self.manifest)!=self._rows[identity]:
+            expected=self._rows[identity]
+            if 'row_kind' in expected:
+                from thesis_AHS.execution.native_case_blocks import case_row,resolve_case_state
+                state=resolve_case_state(self._configs[experiment_id],task['design_values'],expected['row_kind'],unit_cache=self._unit_cache)
+                actual=case_row(state,run_id,self.manifest,**{k:expected[k] for k in ('case_id','row_kind','setting_id')})
+            else:
+                state=resolve_state(self._configs[experiment_id],task['design_values'],unit_cache=self._unit_cache)
+                actual=compact_row(state,run_id,self.manifest)
+            if actual!=expected:
                 raise ValueError('Actual block state/observations/settings differs from immutable task')
             self._last=identity,state
         return deepcopy(self._last[1])
@@ -447,7 +471,7 @@ def read_catalog(plan):
     if digest(plan['paths']['run_manifest'])!=plan['run_manifest_sha256']:
         raise ValueError('Full run manifest changed')
     raw=read_json(plan['paths']['run_manifest']); check_seal(raw)
-    if raw['schema']!=RUN_SCHEMA or raw['identity_sha256']!=plan['catalog_sha256']:
+    if raw['schema']!=campaign_for(plan).run_schema or raw['identity_sha256']!=plan['catalog_sha256']:
         raise ValueError('Foreign full run manifest')
     entries=raw['experiments']
     return ResolvedCatalog(plan,[r for e in entries for r in e['entry']['rows']],
@@ -462,7 +486,7 @@ def controller_for_catalog(plan,catalog):
 def read_reference_barrier(plan):
     barrier=read_json(Path(plan['paths']['output_root'])/'Reference_Barrier.json'); check_seal(barrier)
     if (barrier.get('schema')!='task10b_full_reference_barrier_v1' or barrier['plan_identity_sha256']!=plan['identity_sha256']
-            or barrier['catalog_sha256']!=plan['catalog_sha256'] or len(barrier['references'])!=5040
+            or barrier['catalog_sha256']!=plan['catalog_sha256'] or len(barrier['references'])!=campaign_for(plan).reference
             or content_hash(list(barrier['references']))!=plan['reference_keys_sha256']
             or any(r['outcome'] not in ('finite_complete','finite_incomplete','nongeological_failure') for r in barrier['references'].values())):
         raise ValueError('All declared references must be verified terminal first')

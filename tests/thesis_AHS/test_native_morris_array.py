@@ -297,3 +297,89 @@ def test_live_runner_never_dispatches_without_authority():
     runner = arrays.LiveRunner(plan, authority_for(plan, False), "1" * 64, execute_authorized=False)
     with pytest.raises(PermissionError):
         runner(["sbatch", "unreviewed.sh"], env=arrays.command_environment(plan))
+
+
+def test_morris_script_and_command_are_byte_identical_to_7045c64():
+    """Hashes generated with the unmodified code of commit 7045c64 for this fixed plan."""
+    import hashlib, json
+    plan = plan_for()
+    expected = {"reference": ("70a30f68ebc8f785eb76a909e390e9a0bfa9009b48da2e4fa898d9528ffff5b3",
+                              "90deb78a74a7daeea78ad7dc92541305c6d38e262c7e7820b20668a33c1de01f"),
+                "candidate": ("e6944eb62ace3d9f34125da80490f635e4b1deb2e0aaf770ce0102e6b8006d45",
+                              "2edaac5fc7f950ef88d92d631edaf9208d544cf108d98e8bff948af6d54adfbc")}
+    for phase, hashes in expected.items():
+        script = arrays.batch_script(plan, phase, plan_path="/state/plan.json", plan_file_sha256="1" * 64,
+                                     declaration_path="/state/authority.json", declaration_file_sha256="2" * 64)
+        command = arrays.submission_command(plan, phase, script_path="/state/results/scheduler/" + phase + ".sh")
+        assert (hashlib.sha256(script if isinstance(script, bytes) else script.encode()).hexdigest(),
+                hashlib.sha256(json.dumps(command).encode()).hexdigest()) == hashes
+
+
+def forgetful(runner, plan, *, user_queue="", user_error="", stderr=arrays.FORGOTTEN_JOB + "\n", returncode=1):
+    """squeue --jobs fails like Slurm does for an old job; the full user queue still answers."""
+    def call(arguments, *, env):
+        runner.commands.append((arguments, env))
+        if arguments[0] == "squeue" and any(a.startswith("--jobs=") for a in arguments):
+            return {"returncode": returncode, "stdout": "", "stderr": stderr}
+        if arguments[0] == "squeue":
+            assert "--user=fxa08040" in arguments
+            return {"returncode": 1 if user_error else 0, "stdout": user_queue, "stderr": user_error}
+        return {"returncode": 0, "stdout": runner.accounting, "stderr": ""}
+    return call
+
+
+def test_forgotten_finished_job_needs_absence_and_complete_accounting(rig):
+    scheduler, runner, plan, _ = rig
+    scheduler.prepare("reference"); scheduler.submit("reference", site_review=site_for(plan))
+    other = "7200000_1|another_job|RUNNING\n"
+    runner.accounting = completed_accounting(plan); scheduler.runner = forgetful(runner, plan, user_queue=other)
+    assert scheduler.status("reference")["status"] == "scheduler_completed"
+    runner.accounting = completed_accounting(plan, failed=3)
+    assert scheduler.status("reference")["failed_block_ids"] == [3]
+    runner.accounting = "\n".join(completed_accounting(plan).splitlines()[:-2]) + "\n"
+    incomplete = scheduler.status("reference")
+    assert incomplete["status"] != "scheduler_completed" and incomplete["missing_block_ids"] == [50]
+    runner.accounting = completed_accounting(plan)
+    scheduler.runner = forgetful(runner, plan, user_queue=other + f"7100000_4|{arrays.job_name(plan, 'reference')}|RUNNING\n")
+    assert scheduler.status("reference") == {"status": "active", "blocked": True}
+
+
+@pytest.mark.parametrize("options", [
+    {"stderr": "slurm_load_jobs error: Unable to contact slurm controller\n"},
+    {"stderr": arrays.FORGOTTEN_JOB + "\nanother problem\n"}, {"stderr": ""}, {"returncode": 2},
+    {"user_error": "slurm_load_jobs error: Socket timed out\n"}, {"user_queue": "unreadable output\n"}])
+def test_every_other_squeue_error_blocks(rig, options):
+    scheduler, runner, plan, _ = rig
+    scheduler.prepare("reference"); scheduler.submit("reference", site_review=site_for(plan))
+    runner.accounting = completed_accounting(plan); scheduler.runner = forgetful(runner, plan, **options)
+    assert scheduler.status("reference") == {"status": "query_failed", "blocked": True}
+
+
+def test_case_campaign_arrays_accept_only_the_declared_counts():
+    from thesis_AHS.execution import block_campaigns as table
+    for campaign_id, options in table.CASE_CAMPAIGNS.items():
+        for campaign in options:
+            plan = plan_for(); plan.update(schema=table.CASE_SCHEMA, campaign_id=campaign_id, counts=campaign.counts)
+            plan["limits"].update(max_fits=campaign.fits, max_jobs=campaign.jobs)
+            plan["phase_blocks"] = {phase: [{"block_id": i, "path": f"/state/shards/{phase}_{i:06d}.json", "sha256": "f" * 64,
+                                             "task_count": min(100, total - i * 100)} for i in range(count)]
+                                    for phase, (total, count) in campaign.phases.items()}
+            plan = reseal(plan)
+            assert arrays.validate_plan(plan) is plan
+            for phase, (_, count) in campaign.phases.items():
+                command = arrays.submission_command(plan, phase, script_path="/state/results/scheduler/run.sh")
+                assert f"--array=0-{count - 1}%8" in command
+                assert {"--cpus-per-task=1", "--mem=8192M", "--time=01:00:00", "--partition=c23ms", "--account=default", "--no-requeue"} <= set(command)
+                script = arrays.batch_script(plan, phase, plan_path="/state/plan.json", plan_file_sha256="1" * 64,
+                                             declaration_path="/state/authority.json", declaration_file_sha256="2" * 64)
+                assert "--phase " + phase in script and '--block-id "$SLURM_ARRAY_TASK_ID"' in script
+            changed = deepcopy(plan); changed["counts"]["candidate"] -= 48
+            if campaign_id != table.HELDOUT_ID or campaign.candidate == 144:
+                with pytest.raises(ValueError, match="Unknown block campaign"):
+                    arrays.validate_plan(reseal(changed))
+            else:
+                with pytest.raises(ValueError):
+                    arrays.validate_plan(reseal(changed))
+    assert [c.phases for v in table.CASE_CAMPAIGNS.values() for c in v] == [
+        {"reference": (48, 1), "candidate": (3072, 31)}, {"reference": (336, 4), "candidate": (240, 3)},
+        {"reference": (336, 4), "candidate": (192, 2)}, {"reference": (336, 4), "candidate": (144, 2)}]

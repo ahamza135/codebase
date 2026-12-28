@@ -20,14 +20,17 @@ import socket
 import sys
 
 from hpc.native_slurm import ACTIVE, TERMINAL, THREAD_ENV
+from thesis_AHS.execution.block_campaigns import MORRIS, MORRIS_SCHEMA, campaign_for
 from thesis_AHS.execution.response_transactions import digest, publish
 from thesis_AHS.native_response_catalog import check_seal, sealed
 from thesis_AHS.storage import read_json, utc_now
 
-PLAN_SCHEMA = "task10b_full_morris_blocks_v1"
+PLAN_SCHEMA = MORRIS_SCHEMA
 AUTHORITY_SCHEMA = "task10b_full_morris_authority_v1"
 SCHEDULER_PATH = "/usr/local_host/bin:/opt/slurm/current/bin:/usr/bin:/bin"
-PHASE_COUNTS = {"reference": (5040, 51), "candidate": (7680, 77)}
+PHASE_COUNTS = MORRIS.phases  # Full Morris; other campaigns: thesis_AHS.execution.block_campaigns
+# Slurm's exact answer to squeue --jobs=<id> once it has forgotten a finished job.
+FORGOTTEN_JOB = "slurm_load_jobs error: Invalid job id specified"
 
 
 def _sha(value):
@@ -45,9 +48,7 @@ def _linux_path(value):
 
 def validate_plan(plan, *, linux_paths=False):
     """Check array ceilings/partition metadata without resolving or fitting tasks."""
-    check_seal(plan)
-    if plan.get("schema") != PLAN_SCHEMA:
-        raise ValueError("Unknown full Morris block plan")
+    check_seal(plan); campaign = campaign_for(plan)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", plan.get("campaign_id", "")):
         raise ValueError("Exact campaign identity required")
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", plan.get("scheduler_user", "")):
@@ -66,8 +67,8 @@ def validate_plan(plan, *, linux_paths=False):
     for key, ceiling in (("max_tasks_per_block", 100), ("max_running_jobs", 8)):
         if type(limits.get(key)) is not int or not 1 <= limits[key] <= ceiling:
             raise ValueError("Array ceiling exceeded: " + key)
-    if limits.get("max_fits") != 12720 or limits.get("max_jobs") != 128 or limits["max_tasks_per_block"] != 100:
-        raise ValueError("Full reviewed 12720-fit/128-job/100-evaluation plan required")
+    if limits.get("max_fits") != campaign.fits or limits.get("max_jobs") != campaign.jobs or limits["max_tasks_per_block"] != 100:
+        raise ValueError("Full reviewed fit/job counts and 100 evaluations per block required")
     paths = plan["paths"]
     for key in ("source_root", "python", "output_root", "declaration", "logs", "cache_root"):
         value = paths.get(key)
@@ -80,7 +81,7 @@ def validate_plan(plan, *, linux_paths=False):
     all_paths = []
     if set(plan["phase_blocks"]) != set(PHASE_COUNTS):
         raise ValueError("Separate reference and candidate partitions required")
-    for phase, (task_count, job_count) in PHASE_COUNTS.items():
+    for phase, (task_count, job_count) in campaign.phases.items():
         blocks = plan["phase_blocks"][phase]
         if len(blocks) != job_count or sum(b["task_count"] for b in blocks) != task_count:
             raise ValueError("Full phase count/array size mismatch: " + phase)
@@ -353,20 +354,33 @@ class MorrisArraySlurm:
         if not re.fullmatch(r"[0-9]+", job):
             raise ValueError("Exact scheduler array job ID required")
         q = self._call(["squeue", "--array", "--noheader", "--format=%i|%128j|%T", "--jobs=" + job, "--user=" + self.plan["scheduler_user"]])
+        forgotten = (q["returncode"] == 1 and not q["stdout"].strip() and q["stderr"].strip() == FORGOTTEN_JOB)
+        user_queue = self._call(["squeue", "--array", "--noheader", "--format=%i|%128j|%T",
+                                 "--user=" + self.plan["scheduler_user"]]) if forgotten else None
         # JobID preserves array_jobid_taskid. JobIDRaw can expose a different
         # underlying numeric allocation ID and cannot bind the block index.
         a = self._call(["sacct", "--noheader", "--parsable2", "--format=JobID%64,JobName%128,State%32,ExitCode%32", "--duplicates",
                         "--starttime=" + intent["created_at"][:19], "--jobs=" + job, "--user=" + self.plan["scheduler_user"]])
-        evidence = sealed({"intent_sha256": intent["identity_sha256"], "squeue": q, "sacct": a})
+        evidence = sealed({"intent_sha256": intent["identity_sha256"], "squeue": q, "sacct": a,
+                           **({"squeue_user": user_queue} if forgotten else {})})
         path = directory / "polls" / (evidence["identity_sha256"] + ".json")
         try:
             publish(path, evidence)
         except FileExistsError:
             if read_json(path) != evidence:
                 raise ValueError("Scheduler evidence collision")
-        if q["returncode"] or a["returncode"]:
+        # Only the exact forgotten-job answer is replaced by the complete user queue,
+        # where this job must be absent. Accounting below must still prove completion.
+        if forgotten:
+            lines = [line.strip() for line in user_queue["stdout"].splitlines() if line.strip()]
+            if (user_queue["returncode"] or user_queue["stderr"].strip()
+                    or any(not re.fullmatch(r"[0-9]+[^|]*\|[^|]*\|[^|]+", line) for line in lines)):
+                return {"status": "query_failed", "blocked": True}
+            if any(re.match(job + r"(?![0-9])", line) for line in lines):
+                return {"status": "active", "blocked": True}
+        if (q["returncode"] and not forgotten) or a["returncode"]:
             return {"status": "query_failed", "blocked": True}
-        queue = _array_rows(q["stdout"], job, len(blocks), job_name(self.plan, phase))
+        queue = [] if forgotten else _array_rows(q["stdout"], job, len(blocks), job_name(self.plan, phase))
         if queue:
             return {"status": "active", "blocked": True}
         rows = _array_rows(a["stdout"], job, len(blocks), job_name(self.plan, phase), accounting=True)
