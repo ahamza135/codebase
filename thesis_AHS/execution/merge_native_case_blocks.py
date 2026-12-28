@@ -1,4 +1,4 @@
-"""Read-only merge of the tuning or held-out campaign. No fits, no Morris analysis.
+"""Read-only merge of a tuning, held-out or Sobol campaign. No fits, no index analysis.
 
 Every declared reference and candidate becomes exactly one row. Missing or
 damaged records are listed with their reason and keep null responses.
@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 from thesis_AHS.execution.block_campaigns import HELDOUT_ID
+from thesis_AHS.execution.native_sobol_blocks import HALVES, SOBOL
 from thesis_AHS.execution.merge_native_morris_blocks import _csv_bytes, _verify_native_binding
 from thesis_AHS.native_response_catalog import sealed
 from thesis_AHS.response_reporting import DIAGNOSTICS, PRIMARY_ABSOLUTE, PRIMARY_PAIRED, STRICT_DESCRIPTIVE
@@ -24,8 +25,8 @@ def _flat(entry, catalog_row, kind, result, status, evidence, pair=None):
     task = catalog_row["task"]; metadata = task["resolved_metadata"]
     responses = {} if result is None else result["responses"]
     reasons = {} if result is None else result["response_reasons"]
-    row = {"kind": kind, "case_id": entry["case_id"], "condition_id": entry["condition_id"],
-           "setting_id": catalog_row["setting_id"], "experiment_id": entry["experiment_id"],
+    row = {"kind": kind, "case_id": catalog_row["case_id"], "condition_id": entry["condition_id"],
+           "setting_id": None if kind == "reference" else catalog_row["setting_id"], "experiment_id": entry["experiment_id"],
            "run_id": None if kind == "reference" else task["run_id"], "replicate_id": entry["replicate_id"],
            "reference_key": task["reference_key"], "outcome": status,
            "field_status": "missing_data" if result is None else result["field_status"],
@@ -38,10 +39,16 @@ def _flat(entry, catalog_row, kind, result, status, evidence, pair=None):
         row[name + "_reason"] = ("not_applicable" if kind == "reference" else "infrastructure_" + status if result is None
                                  else "matched_reference_unavailable" if pair is None else pair["response_reasons"][name])
     data = task["reference_binding"]["data"]
+    physical = catalog_row["ordered_physical_values"]
+    if catalog_row["row_kind"] == SOBOL and kind == "reference":
+        # No anchor row here: catalog_row is a candidate, so take the settings the reference was fitted with.
+        physical = task["reference_binding"]["requested_reference"]["physical_values"].items()
+    elif catalog_row["row_kind"] == SOBOL:
+        row.update({"design_" + k: v for k, v in task["design_values"].items()})
     row.update({"input_" + k: v for k, v in data["shared_inputs"].items()})
     row.update({"count_" + k: v for k, v in metadata["counts"].items()})
     row["realized_mean_data_spacing"] = metadata["spacing"]["realized_mean_data_spacing"]
-    row.update({"physical_" + k: v for k, v in catalog_row["ordered_physical_values"] if k != "realized_mean_data_spacing"})
+    row.update({"physical_" + k: v for k, v in physical if k != "realized_mean_data_spacing"})
     execution = (evidence or {}).get("execution") or {}
     row.update({name: execution.get(name) for name in METRICS})
     row["accepted_marker_sha256"] = None if evidence is None else evidence["accepted_marker_sha256"]
@@ -56,27 +63,36 @@ def build_report(plan):
     catalog = read_catalog(plan); controller = controller_for_catalog(plan, catalog)
     rows = []; missing = []; no_native_record = 0
     for experiment in catalog.experiments:
-        entry = experiment["entry"]; anchor = entry["rows"][0]
-        if anchor["row_kind"] != ANCHOR or any(r["row_kind"] == ANCHOR for r in entry["rows"][1:]):
+        entry = experiment["entry"]; candidates = entry["rows"]; references = {}
+        if plan["campaign_id"] not in HALVES:  # Tuning and held-out: the leading anchor only declares the reference.
+            if candidates[0]["row_kind"] != ANCHOR:
+                raise ValueError("Exactly one leading anchor per experiment required")
+            candidates = candidates[1:]
+        if any(r["row_kind"] == ANCHOR for r in candidates):
             raise ValueError("Exactly one leading anchor per experiment required")
-        key = anchor["task"]["reference_key"]; binding = catalog.references[key]
-        reference = reference_evidence = None; reason = None
-        item = controller.reference_item(key); status = controller.ledger.phase(item)
-        try:
-            record = controller.ledger.read(item, controller.reference_validator(key))
-            if record is not None:
-                evidence = _accepted_evidence(controller, item)
-                _verify_native_binding(evidence, binding, catalog.source)
-                reference, reference_evidence, status = record["result"], evidence, controller.outcome(record["result"])
-        except READ_ERRORS as error:
-            status, reason = "corrupt", type(error).__name__ + ": " + str(error)
-        if reference is None:
-            missing.append({"kind": "reference", "experiment_id": entry["experiment_id"], "run_id": None,
-                            "reference_key": key, "status": status, "reason": reason or status})
-        elif reference_evidence["execution"] is None:
-            no_native_record += 1
-        rows.append(_flat(entry, anchor, "reference", reference, status, reference_evidence))
-        for catalog_row in entry["rows"][1:]:
+        for catalog_row in entry["rows"]:
+            key = catalog_row["task"]["reference_key"]
+            if key in references:
+                continue
+            reference = reference_evidence = None; reason = None
+            item = controller.reference_item(key); status = controller.ledger.phase(item)
+            try:
+                record = controller.ledger.read(item, controller.reference_validator(key))
+                if record is not None:
+                    evidence = _accepted_evidence(controller, item)
+                    _verify_native_binding(evidence, catalog.references[key], catalog.source)
+                    reference, reference_evidence, status = record["result"], evidence, controller.outcome(record["result"])
+            except READ_ERRORS as error:
+                status, reason = "corrupt", type(error).__name__ + ": " + str(error)
+            if reference is None:
+                missing.append({"kind": "reference", "experiment_id": entry["experiment_id"], "run_id": None,
+                                "reference_key": key, "status": status, "reason": reason or status})
+            elif reference_evidence["execution"] is None:
+                no_native_record += 1
+            references[key] = reference, reference_evidence
+            rows.append(_flat(entry, catalog_row, "reference", reference, status, reference_evidence))
+        for catalog_row in candidates:
+            key = catalog_row["task"]["reference_key"]; binding = catalog.references[key]; reference, reference_evidence = references[key]
             task = catalog_row["task"]; identity = task["experiment_id"], task["run_id"]
             result = pair = accepted = None; reason = None
             item = controller.candidate_item(*identity); status = controller.ledger.phase(item)
@@ -170,7 +186,7 @@ def main(argv=None):
     from thesis_AHS.execution.native_morris_blocks import load_plan, verify_plan_runtime
     plan = load_plan(args.plan, expected_sha256=args.plan_sha256)
     if plan["schema"] != "native_case_blocks_v1":
-        raise ValueError("Tuning or held-out plan required")
+        raise ValueError("Tuning, held-out or Sobol plan required")
     verify_plan_runtime(plan)
     print(json.dumps(write_report(args.output, build_report(plan)), indent=2))
 

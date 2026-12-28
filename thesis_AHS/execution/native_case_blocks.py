@@ -1,9 +1,9 @@
-"""No-fit preparation of the tuning and held-out block campaigns.
+"""No-fit preparation of the tuning, held-out and reduced Sobol block campaigns.
 
-Each case/condition is one experiment. Its first row is an ANCHOR at reference
+Tuning and held-out: each case/condition is one experiment. Its first row is an ANCHOR at reference
 settings: it lets the controller resolve the reference and is never scheduled
 as a candidate. Rows are independent settings, not Morris trajectories, and no
-Morris analysis accepts them. Fits run later through the existing block runner.
+Morris analysis accepts them. The Sobol rows come from native_sobol_blocks. Fits run later through the existing block runner.
 """
 import argparse
 from copy import deepcopy
@@ -15,6 +15,9 @@ import time
 
 from thesis_AHS.execution.block_campaigns import (
     BLOCK_SIZE, CASE_CAMPAIGNS, CASE_SCHEMA, HELDOUT_ID, TUNING_ID, campaign_for,
+)
+from thesis_AHS.execution.native_sobol_blocks import (
+    DESIGN_SHA256 as SOBOL_DESIGN_SHA256, HALVES, SOBOL, build_entries as build_sobol_entries, load_design as load_sobol_design,
 )
 from thesis_AHS.execution.response_transactions import digest, publish
 from thesis_AHS.native_response_catalog import approved_configurations, check_seal, sealed
@@ -95,7 +98,7 @@ def resolve_case_state(config, values, row_kind, *, unit_cache=None):
         # reference; the values below are the ones that are fitted.
         state["metadata"]["physical_values"] = dict(candidate["physical_values"])
         state["metadata"]["candidate_kind"] = WBGEO_DEFAULT
-    elif row_kind not in (ANCHOR, TUNING, TUNED):
+    elif row_kind not in (ANCHOR, TUNING, TUNED, SOBOL):
         raise ValueError("Unknown case row kind")
     return state
 
@@ -198,9 +201,10 @@ def prepare_case_plan(campaign_id, manifest_path, runtime_path, dependency_lock,
     from thesis_AHS.execution.native_campaign_worker import peak_rss_bytes
     from thesis_AHS.execution.native_morris_blocks import bind_runtime, publish_blocks, validate_plan
     started = time.perf_counter()
-    if campaign_id not in CASE_CAMPAIGNS or (selection_path is None) != (campaign_id == TUNING_ID):
+    if campaign_id not in CASE_CAMPAIGNS or (selection_path is not None) != (campaign_id == HELDOUT_ID):
         raise ValueError("Known campaign required; exactly the held-out campaign needs a tuning selection")
-    design = load_design(); spec = proposed_specification(); tuned = selection_binding = None
+    sobol = campaign_id in HALVES; design = load_sobol_design() if sobol else load_design()
+    design_sha256 = SOBOL_DESIGN_SHA256 if sobol else DESIGN_SHA256; spec = proposed_specification(); tuned = selection_binding = None
     if selection_path is not None:
         selection_sha256 = digest(selection_path); selection = read_json(selection_path)
         tuned = check_selection(selection, design, runtime_bound=not validation_only)
@@ -208,20 +212,21 @@ def prepare_case_plan(campaign_id, manifest_path, runtime_path, dependency_lock,
                              "identity_sha256": selection["identity_sha256"]}
     manifest, binding, paths, mode, output = bind_runtime(manifest_path, runtime_path, dependency_lock, cache_binding_path,
         output, source_root=source_root, python_path=python_path, validation_only=validation_only, specification=spec)
-    entries, references = build_entries(campaign_id, design, manifest, tuned)
+    entries, references = (build_sobol_entries(campaign_id, design, manifest) if sobol
+                           else build_entries(campaign_id, design, manifest, tuned))
     tasks = declared_tasks(entries, references)
     counts = {"experiments": len(entries), "candidate": len(tasks) - len(references), "reference": len(references)}
     campaign = campaign_for({"schema": CASE_SCHEMA, "campaign_id": campaign_id, "counts": counts})
     run_manifest = sealed({"schema": campaign.run_schema, "campaign_id": campaign_id,
         "source_manifest_sha256": binding["source_manifest_sha256"], "specification_sha256": content_hash(spec),
-        "design_sha256": DESIGN_SHA256, "tuned_settings": tuned, "experiments": entries, "references": list(references.values())})
+        "design_sha256": design_sha256, "tuned_settings": tuned, "experiments": entries, "references": list(references.values())})
     output.mkdir(parents=True, exist_ok=False); (output / "logs").mkdir()
     publish(paths["specification"], spec); publish(paths["run_manifest"], run_manifest)
     phase_blocks = publish_blocks(output, tasks, entries, references, run_manifest, binding, BLOCK_SIZE, campaign.block_schema)
     plan = sealed({"schema": CASE_SCHEMA, "campaign_id": campaign_id, "scheduler_user": "fxa08040",
         "preparation_mode": mode, "binding": binding, "paths": paths, "catalog_sha256": run_manifest["identity_sha256"],
         "run_manifest_sha256": digest(paths["run_manifest"]), "specification_sha256": content_hash(spec),
-        "design_sha256": DESIGN_SHA256, "tuned_settings": tuned, "tuning_selection": selection_binding,
+        "design_sha256": design_sha256, "tuned_settings": tuned, "tuning_selection": selection_binding,
         "reference_keys_sha256": content_hash(list(references)), "counts": counts, "phase_blocks": phase_blocks,
         "resources": {"account": "default", "partition": "c23ms", "cpus_per_task": 1, "memory_mib": 8192, "walltime_seconds": 3600},
         "limits": {"max_tasks_per_block": BLOCK_SIZE, "max_running_jobs": 8, "max_fits": campaign.fits, "max_jobs": campaign.jobs},
@@ -239,12 +244,12 @@ def prepare_case_plan(campaign_id, manifest_path, runtime_path, dependency_lock,
 def validate_case_plan(plan):
     """Case-specific part of native_morris_blocks.validate_plan."""
     campaign = campaign_for(plan); heldout = plan["campaign_id"] == HELDOUT_ID
-    if plan.get("design_sha256") != DESIGN_SHA256:
+    if plan.get("design_sha256") != (SOBOL_DESIGN_SHA256 if plan["campaign_id"] in HALVES else DESIGN_SHA256):
         raise ValueError("Plan is not bound to the frozen design")
     tuned, selection = plan.get("tuned_settings"), plan.get("tuning_selection")
     if not heldout:
         if tuned is not None or selection is not None:
-            raise ValueError("The tuning campaign cannot depend on a selection")
+            raise ValueError("Only the held-out campaign can depend on a selection")
         return plan
     if (not isinstance(selection, dict) or set(selection) != {"path", "file_sha256", "identity_sha256"}
             or any(not re.fullmatch(r"[0-9a-f]{64}", str(selection[k])) for k in ("file_sha256", "identity_sha256"))):

@@ -382,4 +382,5 @@ def test_case_campaign_arrays_accept_only_the_declared_counts():
                     arrays.validate_plan(reseal(changed))
     assert [c.phases for v in table.CASE_CAMPAIGNS.values() for c in v] == [
         {"reference": (48, 1), "candidate": (3072, 31)}, {"reference": (336, 4), "candidate": (240, 3)},
-        {"reference": (336, 4), "candidate": (192, 2)}, {"reference": (336, 4), "candidate": (144, 2)}]
+        {"reference": (336, 4), "candidate": (192, 2)}, {"reference": (336, 4), "candidate": (144, 2)},
+        {"reference": (2507, 26), "candidate": (3584, 36)}, {"reference": (2524, 26), "candidate": (3584, 36)}]

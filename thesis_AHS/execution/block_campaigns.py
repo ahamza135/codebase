@@ -8,6 +8,7 @@ MORRIS_SCHEMA = "task10b_full_morris_blocks_v1"
 CASE_SCHEMA = "native_case_blocks_v1"
 TUNING_ID = "native_tuning_v1"
 HELDOUT_ID = "native_heldout_v1"
+SOBOL_A_ID, SOBOL_B_ID = "native_sobol_a_v1", "native_sobol_b_v1"
 BLOCK_SIZE = 100
 
 
@@ -43,6 +44,8 @@ MORRIS = BlockCampaign(21, 5040, 7680, "task10b_full_run_manifest_v1", "task10b_
 CASE_CAMPAIGNS = MappingProxyType({
     TUNING_ID: (BlockCampaign(48, 48, 3072),),
     HELDOUT_ID: tuple(BlockCampaign(336, 336, n) for n in (240, 192, 144)),
+    SOBOL_A_ID: (BlockCampaign(2, 2507, 3584),),
+    SOBOL_B_ID: (BlockCampaign(2, 2524, 3584),),
 })
 
 
